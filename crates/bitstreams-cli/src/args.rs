@@ -24,6 +24,7 @@ pub enum Commands {
         #[command(subcommand)]
         cmd: WaveCommands,
     },
+    View(ViewArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -160,4 +161,22 @@ pub struct WaveImportArgs {
     pub out_meta: PathBuf,
     #[arg(long, default_value_t = true)]
     pub strict: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ViewArgs {
+    #[arg(long)]
+    pub in_bin: PathBuf,
+    #[arg(long)]
+    pub in_meta: PathBuf,
+    #[arg(long, default_value = "127.0.0.1")]
+    pub host: String,
+    #[arg(
+        long,
+        default_value = "auto",
+        help = "Port number or 'auto' for OS-assigned free port"
+    )]
+    pub port: String,
+    #[arg(long, default_value_t = false)]
+    pub no_open: bool,
 }

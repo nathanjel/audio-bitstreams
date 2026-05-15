@@ -64,7 +64,7 @@ pub fn write_vcd(
     let md_json = serde_json::to_string(&header).map_err(|e| e.to_string())?;
 
     let ids = ids_for_protocol(protocol);
-    let period_ns = bit_period_ns(md, bits.len(), timescale_ns)?;
+    let period_ns = derive_bit_period_ns(md, bits.len(), timescale_ns)?;
     let half_period_ns = (period_ns / 2).max(1);
     let pulse_ns = (period_ns / 4).max(1);
 
@@ -234,7 +234,11 @@ fn ids_for_protocol(protocol: WaveProtocol) -> SignalIds {
     }
 }
 
-fn bit_period_ns(md: &StreamMetadata, bit_len: usize, timescale_ns: u64) -> CoreResult<u64> {
+pub fn derive_bit_period_ns(
+    md: &StreamMetadata,
+    bit_len: usize,
+    timescale_ns: u64,
+) -> CoreResult<u64> {
     let period = match md.protocol {
         Protocol::SpdifRaw => {
             let bit_rate = md.bit_rate_hz.unwrap_or(64.0 * md.sample_rate_hz as f64);

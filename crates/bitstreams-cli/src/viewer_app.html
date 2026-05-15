@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Bitstreams Viewer</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --line: #30363d;
+  --text: #c9d1d9;
+  --muted: #8b949e;
+  --accent: #58a6ff;
+  --wave-high: #3fb950;
+  --wave-low: #f85149;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, monospace;
+  background: radial-gradient(1200px 600px at 20% -10%, #1f2a44 0%, var(--bg) 45%);
+  color: var(--text);
+}
+header {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(13,17,23,0.95);
+  position: sticky;
+  top: 0;
+}
+#controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+button, input {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--text);
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+input { width: 140px; }
+main {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  height: calc(100vh - 60px);
+}
+#lanes {
+  border-right: 1px solid var(--line);
+  overflow: auto;
+  padding: 10px;
+}
+.lane-item {
+  padding: 6px;
+  border-radius: 6px;
+  margin-bottom: 6px;
+  background: rgba(22,27,34,0.6);
+}
+#wave-wrap { overflow: auto; }
+#wave { display: block; width: 100%; height: 100%; }
+#status {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 8px;
+}
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; grid-template-rows: 160px 1fr; }
+  #lanes { border-right: 0; border-bottom: 1px solid var(--line); }
+}
+</style>
+</head>
+<body>
+<header>
+  <div id="controls">
+    <button id="zoom-in">Zoom +</button>
+    <button id="zoom-out">Zoom -</button>
+    <button id="fit">Fit</button>
+    <button id="jump-start">Start</button>
+    <button id="jump-end">End</button>
+    <label>Time(ns)<input id="jump-time" type="number" min="0" step="1" /></label>
+    <button id="go-time">Go Time</button>
+    <label>Index<input id="jump-index" type="number" min="0" step="1" /></label>
+    <button id="go-index">Go Index</button>
+  </div>
+  <div id="status">Loading...</div>
+</header>
+<main>
+  <aside id="lanes"></aside>
+  <section id="wave-wrap"><canvas id="wave"></canvas></section>
+</main>
+<script>
+const STATE = {
+  trace: null,
+  meta: null,
+  pxPerNs: 0.0002,
+  offsetNs: 0,
+  laneHeight: 40,
+  rulerHeight: 28,
+  cursorNs: null,
+  drag: null,
+};
+
+function fmt(v) { return Number.isFinite(v) ? Math.round(v).toString() : "-"; }
+
+function laneAtTime(lane, tNs) {
+  let v = 0;
+  for (const tr of lane.transitions) {
+    if (tr.t > tNs) break;
+    v = tr.v;
+  }
+  return v;
+}
+
+function adaptStep(spanNs) {
+  const targetTicks = 10;
+  const raw = spanNs / targetTicks;
+  const mag = Math.pow(10, Math.floor(Math.log10(Math.max(raw, 1))));
+  const opts = [1, 2, 5, 10];
+  for (const m of opts) {
+    const step = m * mag;
+    if (step >= raw) return step;
+  }
+  return 10 * mag;
+}
+
+function renderLanesList() {
+  const lanes = document.getElementById("lanes");
+  lanes.innerHTML = "";
+  for (const l of STATE.trace.lanes) {
+    const el = document.createElement("div");
+    el.className = "lane-item";
+    el.textContent = `${l.name} (${l.type})`;
+    lanes.appendChild(el);
+  }
+}
+
+function resizeCanvas() {
+  const canvas = document.getElementById("wave");
+  const wrap = document.getElementById("wave-wrap");
+  const width = Math.max(800, wrap.clientWidth);
+  const height = Math.max(320, STATE.rulerHeight + STATE.trace.lanes.length * STATE.laneHeight + 20);
+  canvas.width = width;
+  canvas.height = height;
+}
+
+function draw() {
+  if (!STATE.trace) return;
+  const canvas = document.getElementById("wave");
+  resizeCanvas();
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.fillStyle = "#0d1117";
+  ctx.fillRect(0, 0, w, h);
+
+  const viewStart = STATE.offsetNs;
+  const viewEnd = viewStart + (w / STATE.pxPerNs);
+  const step = adaptStep(viewEnd - viewStart);
+
+  ctx.strokeStyle = "#30363d";
+  ctx.fillStyle = "#8b949e";
+  ctx.font = "11px ui-monospace";
+  for (let t = Math.floor(viewStart / step) * step; t < viewEnd; t += step) {
+    const x = (t - viewStart) * STATE.pxPerNs;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    ctx.fillText(fmt(t), x + 2, 12);
+  }
+  ctx.strokeStyle = "#444c56";
+  ctx.beginPath(); ctx.moveTo(0, STATE.rulerHeight); ctx.lineTo(w, STATE.rulerHeight); ctx.stroke();
+
+  for (let i = 0; i < STATE.trace.lanes.length; i++) {
+    const lane = STATE.trace.lanes[i];
+    const yTop = STATE.rulerHeight + i * STATE.laneHeight + 4;
+    const yHigh = yTop + 6;
+    const yLow = yTop + STATE.laneHeight - 10;
+
+    ctx.fillStyle = "#8b949e";
+    ctx.fillText(lane.name, 6, yTop + 12);
+
+    let prevX = null;
+    let prevY = yLow;
+    for (const tr of lane.transitions) {
+      if (tr.t < viewStart - 2 / STATE.pxPerNs || tr.t > viewEnd + 2 / STATE.pxPerNs) continue;
+      const x = (tr.t - viewStart) * STATE.pxPerNs;
+      const y = lane.type === "index" ? (yTop + 18) : (tr.v ? yHigh : yLow);
+
+      if (prevX !== null) {
+        ctx.strokeStyle = lane.type === "index" ? "#58a6ff" : (prevY === yHigh ? "#3fb950" : "#f85149");
+        ctx.beginPath(); ctx.moveTo(prevX, prevY); ctx.lineTo(x, prevY); ctx.lineTo(x, y); ctx.stroke();
+      }
+      prevX = x; prevY = y;
+
+      if (lane.type === "index") {
+        ctx.fillStyle = "#58a6ff";
+        ctx.fillText(String(tr.v), x + 2, y - 2);
+      }
+    }
+  }
+
+  if (STATE.cursorNs !== null) {
+    const cx = (STATE.cursorNs - viewStart) * STATE.pxPerNs;
+    ctx.strokeStyle = "#58a6ff";
+    ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, h); ctx.stroke();
+  }
+
+  updateStatus();
+}
+
+function updateStatus() {
+  const st = document.getElementById("status");
+  if (!STATE.trace) return;
+  const bitPeriod = STATE.trace.mapping.bit_period_ns;
+  let text = `${STATE.trace.protocol} bits=${STATE.trace.bit_count} duration_ns=${STATE.trace.duration_ns} bit_period_ns=${bitPeriod}`;
+  if (STATE.cursorNs !== null) {
+    const idx = Math.max(0, Math.min(STATE.trace.bit_count - 1, Math.floor(STATE.cursorNs / bitPeriod)));
+    const laneVals = STATE.trace.lanes.slice(0, 3).map(l => `${l.name}=${laneAtTime(l, STATE.cursorNs)}`).join(" ");
+    text += ` | cursor_ns=${fmt(STATE.cursorNs)} bit_idx=${idx} ${laneVals}`;
+  }
+  st.textContent = text;
+}
+
+function zoom(f) {
+  const canvas = document.getElementById("wave");
+  const centerNs = STATE.offsetNs + (canvas.width / STATE.pxPerNs) / 2;
+  STATE.pxPerNs = Math.max(1e-6, Math.min(0.5, STATE.pxPerNs * f));
+  STATE.offsetNs = Math.max(0, centerNs - (canvas.width / STATE.pxPerNs) / 2);
+  draw();
+}
+
+function jumpTime(ns) {
+  const canvas = document.getElementById("wave");
+  STATE.offsetNs = Math.max(0, ns - (canvas.width / STATE.pxPerNs) / 2);
+  STATE.cursorNs = ns;
+  draw();
+}
+
+function jumpIndex(idx) {
+  const bitPeriod = STATE.trace.mapping.bit_period_ns;
+  jumpTime(Math.max(0, idx) * bitPeriod);
+}
+
+async function boot() {
+  const [metaRes, traceRes] = await Promise.all([fetch('/api/meta'), fetch('/api/trace')]);
+  STATE.meta = await metaRes.json();
+  STATE.trace = await traceRes.json();
+  renderLanesList();
+
+  const canvas = document.getElementById("wave");
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    zoom(e.deltaY < 0 ? 1.2 : 1 / 1.2);
+  }, { passive: false });
+
+  canvas.addEventListener("mousedown", (e) => {
+    STATE.drag = { x: e.clientX, offset: STATE.offsetNs };
+  });
+  window.addEventListener("mouseup", () => { STATE.drag = null; });
+  window.addEventListener("mousemove", (e) => {
+    if (!STATE.drag) return;
+    const dx = e.clientX - STATE.drag.x;
+    STATE.offsetNs = Math.max(0, STATE.drag.offset - dx / STATE.pxPerNs);
+    draw();
+  });
+  canvas.addEventListener("click", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    STATE.cursorNs = STATE.offsetNs + x / STATE.pxPerNs;
+    draw();
+  });
+
+  document.getElementById("zoom-in").onclick = () => zoom(1.25);
+  document.getElementById("zoom-out").onclick = () => zoom(0.8);
+  document.getElementById("fit").onclick = () => {
+    STATE.pxPerNs = canvas.width / Math.max(STATE.trace.duration_ns, 1);
+    STATE.offsetNs = 0;
+    draw();
+  };
+  document.getElementById("jump-start").onclick = () => jumpTime(0);
+  document.getElementById("jump-end").onclick = () => jumpTime(STATE.trace.duration_ns);
+  document.getElementById("go-time").onclick = () => jumpTime(Number(document.getElementById("jump-time").value || 0));
+  document.getElementById("go-index").onclick = () => jumpIndex(Number(document.getElementById("jump-index").value || 0));
+
+  document.getElementById("fit").click();
+}
+
+boot().catch((err) => {
+  document.getElementById("status").textContent = `Failed to load viewer data: ${err}`;
+});
+</script>
+</body>
+</html>

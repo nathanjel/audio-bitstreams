@@ -95,6 +95,15 @@ bitstreams wave import \
   --in-vcd out/spdif_bmc.vcd \
   --out-bin out/spdif_bmc_roundtrip.bin \
   --out-meta out/spdif_bmc_roundtrip.json
+
+# Launch local waveform viewer (auto-picks a free port)
+bitstreams view \
+  --in-bin out/spdif_bmc.bin --in-meta out/spdif_bmc.json
+
+# Deterministic bind + disable browser auto-open
+bitstreams view \
+  --in-bin out/spdif_bmc.bin --in-meta out/spdif_bmc.json \
+  --host 127.0.0.1 --port 8080 --no-open
 ```
 
 Validate against source WAV or pattern:

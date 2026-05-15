@@ -3,6 +3,7 @@ mod args;
 mod metadata_helpers;
 mod spdif_ops;
 mod validation_ops;
+mod view_ops;
 mod wave_ops;
 
 use args::{Cli, Commands, GenCommands, ParseCommands, WaveCommands};
@@ -22,6 +23,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Commands::Parse { cmd } => run_parse(cmd),
         Commands::Validate(args) => validation_ops::run_validate(args),
         Commands::Wave { cmd } => run_wave(cmd),
+        Commands::View(args) => view_ops::run_view(args),
     }
 }
 
