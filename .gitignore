@@ -1,0 +1,11 @@
+# Rust build outputs
+/target/
+
+# Local smoke/demo artifacts
+/out/
+*.bin
+*.wav
+
+# Logs and temp files
+*.log
+.DS_Store
