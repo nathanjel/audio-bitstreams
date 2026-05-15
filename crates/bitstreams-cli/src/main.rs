@@ -3,8 +3,9 @@ mod args;
 mod metadata_helpers;
 mod spdif_ops;
 mod validation_ops;
+mod wave_ops;
 
-use args::{Cli, Commands, GenCommands, ParseCommands};
+use args::{Cli, Commands, GenCommands, ParseCommands, WaveCommands};
 use clap::Parser;
 
 fn main() {
@@ -20,6 +21,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Commands::Gen { cmd } => run_gen(cmd),
         Commands::Parse { cmd } => run_parse(cmd),
         Commands::Validate(args) => validation_ops::run_validate(args),
+        Commands::Wave { cmd } => run_wave(cmd),
     }
 }
 
@@ -36,5 +38,12 @@ fn run_parse(cmd: ParseCommands) -> Result<(), String> {
         ParseCommands::Adat(args) => adat_ops::run_parse_adat(args),
         ParseCommands::SpdifRaw(args) => spdif_ops::run_parse_spdif_raw(args),
         ParseCommands::SpdifBmc(args) => spdif_ops::run_parse_spdif_bmc(args),
+    }
+}
+
+fn run_wave(cmd: WaveCommands) -> Result<(), String> {
+    match cmd {
+        WaveCommands::Export(args) => wave_ops::run_wave_export(args),
+        WaveCommands::Import(args) => wave_ops::run_wave_import(args),
     }
 }

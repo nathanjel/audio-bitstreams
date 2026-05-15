@@ -114,6 +114,7 @@ dependencies = [
  "hound",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

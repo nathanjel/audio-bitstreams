@@ -41,6 +41,14 @@ pub fn parse_spdif_bmc_options(md: &StreamMetadata) -> Result<SpdifBmcOptions, S
     parse_options(&md.options, "SPDIF BMC")
 }
 
+pub fn bit_len_from_metadata(md: &StreamMetadata) -> Result<usize, String> {
+    match md.protocol {
+        Protocol::Adat => Ok(parse_adat_options(md)?.bit_len),
+        Protocol::SpdifRaw => Ok(parse_spdif_raw_options(md)?.bit_len),
+        Protocol::SpdifBmc => Ok(parse_spdif_bmc_options(md)?.line_bit_len),
+    }
+}
+
 fn parse_options<T: DeserializeOwned>(value: &Value, label: &str) -> Result<T, String> {
     serde_json::from_value(value.clone())
         .map_err(|e| format!("{label} metadata options parse error: {e}"))

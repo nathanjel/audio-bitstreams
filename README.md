@@ -85,6 +85,16 @@ bitstreams parse spdif-bmc \
   --out-wav out/spdif_decoded.wav \
   --out-raw-bin out/spdif_raw_recovered.bin \
   --out-raw-meta out/spdif_raw_recovered.json
+
+# Export/import Vivado-friendly VCD waveforms (bit-exact roundtrip)
+bitstreams wave export \
+  --in-bin out/spdif_bmc.bin --in-meta out/spdif_bmc.json \
+  --out-vcd out/spdif_bmc.vcd
+
+bitstreams wave import \
+  --in-vcd out/spdif_bmc.vcd \
+  --out-bin out/spdif_bmc_roundtrip.bin \
+  --out-meta out/spdif_bmc_roundtrip.json
 ```
 
 Validate against source WAV or pattern:

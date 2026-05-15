@@ -20,6 +20,10 @@ pub enum Commands {
         cmd: ParseCommands,
     },
     Validate(ValidateArgs),
+    Wave {
+        #[command(subcommand)]
+        cmd: WaveCommands,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -34,6 +38,12 @@ pub enum ParseCommands {
     Adat(ParseAdatArgs),
     SpdifRaw(ParseArgs),
     SpdifBmc(ParseBmcArgs),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum WaveCommands {
+    Export(WaveExportArgs),
+    Import(WaveImportArgs),
 }
 
 #[derive(Args, Debug)]
@@ -126,4 +136,28 @@ pub struct ValidateArgs {
     pub report_json: PathBuf,
     #[arg(long, default_value_t = false)]
     pub continue_on_error: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct WaveExportArgs {
+    #[arg(long)]
+    pub in_bin: PathBuf,
+    #[arg(long)]
+    pub in_meta: PathBuf,
+    #[arg(long)]
+    pub out_vcd: PathBuf,
+    #[arg(long, default_value_t = 1)]
+    pub timescale_ns: u64,
+}
+
+#[derive(Args, Debug)]
+pub struct WaveImportArgs {
+    #[arg(long)]
+    pub in_vcd: PathBuf,
+    #[arg(long)]
+    pub out_bin: PathBuf,
+    #[arg(long)]
+    pub out_meta: PathBuf,
+    #[arg(long, default_value_t = true)]
+    pub strict: bool,
 }
