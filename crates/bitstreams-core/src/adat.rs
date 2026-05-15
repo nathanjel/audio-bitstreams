@@ -1,4 +1,5 @@
 use crate::CoreResult;
+use std::str::FromStr;
 
 pub const ADAT_SYNC: [u8; 10] = [1, 1, 1, 1, 1, 0, 0, 0, 0, 0];
 pub const ADAT_WIRE_SAMPLE_BITS: u8 = 24;
@@ -20,15 +21,6 @@ impl SmuxMode {
         }
     }
 
-    pub fn from_str(s: &str) -> CoreResult<Self> {
-        match s {
-            "none" | "1x" | "x1" | "smux1" => Ok(SmuxMode::X1),
-            "2x" | "x2" | "smux2" => Ok(SmuxMode::X2),
-            "4x" | "x4" | "smux4" => Ok(SmuxMode::X4),
-            _ => Err(format!("unsupported smux mode: {s}")),
-        }
-    }
-
     pub fn factor(self) -> usize {
         match self {
             SmuxMode::X1 => 1,
@@ -42,6 +34,19 @@ impl SmuxMode {
     }
 }
 
+impl FromStr for SmuxMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "none" | "1x" | "x1" | "smux1" => Ok(SmuxMode::X1),
+            "2x" | "x2" | "smux2" => Ok(SmuxMode::X2),
+            "4x" | "x4" | "smux4" => Ok(SmuxMode::X4),
+            _ => Err(format!("unsupported smux mode: {s}")),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AdatDecoded {
     pub frame_count: usize,
@@ -50,7 +55,12 @@ pub struct AdatDecoded {
     pub interleaved: Vec<i32>,
 }
 
-pub fn encode_adat_bits(interleaved: &[i32], channels: usize, sample_bits: u8, smux: SmuxMode) -> CoreResult<Vec<u8>> {
+pub fn encode_adat_bits(
+    interleaved: &[i32],
+    channels: usize,
+    sample_bits: u8,
+    smux: SmuxMode,
+) -> CoreResult<Vec<u8>> {
     if channels == 0 {
         return Err("adat encode requires channels > 0".to_string());
     }
@@ -82,15 +92,8 @@ pub fn encode_adat_bits(interleaved: &[i32], channels: usize, sample_bits: u8, s
     for f in 0..wire_frames {
         bits.extend_from_slice(&ADAT_SYNC);
         for ch in 0..ADAT_WIRE_CHANNELS {
-            let wire_sample = map_wire_slot_sample(
-                interleaved,
-                channels,
-                frames_in,
-                sample_bits,
-                smux,
-                f,
-                ch,
-            );
+            let wire_sample =
+                map_wire_slot_sample(interleaved, channels, frames_in, sample_bits, smux, f, ch);
             write_sample_bits(&mut bits, wire_sample, ADAT_WIRE_SAMPLE_BITS);
         }
     }
@@ -229,7 +232,7 @@ mod tests {
         let mut samples = Vec::new();
         for _ in 0..4 {
             for ch in 0..8 {
-                samples.push(ch as i32 * 3);
+                samples.push(ch * 3);
             }
         }
         let bits = encode_adat_bits(&samples, 8, 24, SmuxMode::X1).expect("encode");
@@ -301,5 +304,102 @@ mod tests {
         let samples = vec![0i32; 7 * 2];
         let err = encode_adat_bits(&samples, 2, 24, SmuxMode::X4).expect_err("must fail");
         assert!(err.contains("must be divisible by smux factor 4"));
+    }
+
+    #[test]
+    fn adat_smux_channel_capacity_matrix() {
+        for (smux, max_ch) in [
+            (SmuxMode::X1, 8usize),
+            (SmuxMode::X2, 4usize),
+            (SmuxMode::X4, 2usize),
+        ] {
+            let legal = vec![0i32; 8 * max_ch];
+            encode_adat_bits(&legal, max_ch, 24, smux).expect("legal matrix must encode");
+
+            let illegal_ch = max_ch + 1;
+            let illegal = vec![0i32; 8 * illegal_ch];
+            let err =
+                encode_adat_bits(&illegal, illegal_ch, 24, smux).expect_err("must reject channels");
+            assert!(err.contains("supports at most"));
+        }
+    }
+
+    #[test]
+    fn adat_smux_frame_divisibility_matrix() {
+        for (smux, channels, ok_frames, bad_frames) in [
+            (SmuxMode::X1, 8usize, 5usize, 5usize),
+            (SmuxMode::X2, 4usize, 6usize, 5usize),
+            (SmuxMode::X4, 2usize, 8usize, 6usize),
+        ] {
+            let ok = vec![0i32; ok_frames * channels];
+            encode_adat_bits(&ok, channels, 24, smux).expect("divisible frame count must encode");
+
+            if !bad_frames.is_multiple_of(smux.factor()) {
+                let bad = vec![0i32; bad_frames * channels];
+                let err = encode_adat_bits(&bad, channels, 24, smux)
+                    .expect_err("must reject non-divisible");
+                assert!(err.contains("must be divisible by smux factor"));
+            }
+        }
+    }
+
+    #[test]
+    fn adat_decode_rejects_too_short_bitstream() {
+        let err = decode_adat_bits(&[0; 3], 1, 24, SmuxMode::X1).expect_err("must fail");
+        assert!(err.contains("too short"));
+    }
+
+    #[test]
+    fn adat_decode_rejects_sync_mismatch() {
+        let mut samples = Vec::new();
+        for ch in 0..8 {
+            samples.push(ch);
+        }
+        let mut bits = encode_adat_bits(&samples, 8, 24, SmuxMode::X1).expect("encode");
+        bits[0] ^= 1;
+        let err = decode_adat_bits(&bits, 1, 24, SmuxMode::X1).expect_err("must fail");
+        assert!(err.contains("sync mismatch"));
+    }
+
+    fn lcg(seed: &mut u64) -> u32 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (*seed >> 32) as u32
+    }
+
+    #[test]
+    fn adat_randomized_round_trip_smux_modes() {
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        for (smux, channels, frames) in [
+            (SmuxMode::X1, 8usize, 16usize),
+            (SmuxMode::X2, 4usize, 24usize),
+            (SmuxMode::X4, 2usize, 20usize),
+        ] {
+            let sample_bits = if (lcg(&mut seed) & 1) == 0 { 16 } else { 24 };
+            let mut samples = Vec::with_capacity(frames * channels);
+            for _ in 0..(frames * channels) {
+                let raw = lcg(&mut seed) as i32;
+                let v = if sample_bits == 16 {
+                    ((raw & 0xFFFF) as i16) as i32
+                } else {
+                    (raw << 8) >> 8
+                };
+                samples.push(v);
+            }
+
+            let bits = encode_adat_bits(&samples, channels, sample_bits, smux).expect("encode");
+            let per_wire_frame = 10 + 8 * ADAT_WIRE_SAMPLE_BITS as usize;
+            let wire_frames = bits.len() / per_wire_frame;
+            let decoded = decode_adat_bits(&bits, wire_frames, sample_bits, smux).expect("decode");
+
+            assert_eq!(decoded.frame_count, frames);
+            for f in 0..frames {
+                for ch in 0..channels {
+                    assert_eq!(
+                        decoded.interleaved[f * decoded.channels + ch],
+                        samples[f * channels + ch]
+                    );
+                }
+            }
+        }
     }
 }

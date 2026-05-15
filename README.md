@@ -17,6 +17,16 @@ Local CLI toolkit for generating, parsing, and validating ADAT and SPDIF bitstre
 cargo build --release
 ```
 
+## Quality Checks
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test
+```
+
+CI runs the same checks and installs `rustfmt`/`clippy` components automatically.
+
 ## Pattern DSL
 
 - `zeros`

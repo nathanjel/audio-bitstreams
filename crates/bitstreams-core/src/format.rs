@@ -30,6 +30,28 @@ pub struct StreamMetadata {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdatOptions {
+    pub adat_format: String,
+    pub bit_len: usize,
+    pub smux_factor: usize,
+    pub source_sample_bits: u8,
+    pub source_frame_count: usize,
+    pub source_channel_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpdifRawOptions {
+    pub bit_len: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpdifBmcOptions {
+    pub line_bit_len: usize,
+    #[serde(default)]
+    pub raw_bit_len: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ValidationError {
     pub code: String,
     pub message: String,
@@ -74,6 +96,10 @@ pub fn checksum_xor32(bytes: &[u8]) -> u32 {
     acc
 }
 
+pub fn checksum_xor32_bits(bits: &[u8]) -> u32 {
+    checksum_xor32(&pack_bits(bits))
+}
+
 pub fn pack_bits(bits: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bits.len().div_ceil(8));
     let mut byte = 0u8;
@@ -85,7 +111,7 @@ pub fn pack_bits(bits: &[u8]) -> Vec<u8> {
             byte = 0;
         }
     }
-    if bits.len() % 8 != 0 {
+    if !bits.len().is_multiple_of(8) {
         out.push(byte);
     }
     out

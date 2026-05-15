@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/common.sh"
+ROOT_DIR="$(repo_root_from_script "$SCRIPT_DIR")"
 cd "$ROOT_DIR"
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
@@ -17,27 +19,10 @@ USAGE
   exit 0
 fi
 
-if [[ -n "${1:-}" ]]; then
-  OUT_DIR="$1"
-  mkdir -p "$OUT_DIR"
-else
-  OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bitstreams-chain-XXXXXX")"
-fi
+OUT_DIR="$(resolve_output_dir "${1:-}" "bitstreams-chain")"
 
 LOG_FILE="$OUT_DIR/chain.log"
 : > "$LOG_FILE"
-
-log() {
-  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*" | tee -a "$LOG_FILE"
-}
-
-run_cmd() {
-  {
-    echo
-    echo "+ $*"
-    "$@"
-  } >> "$LOG_FILE" 2>&1
-}
 
 WAV1="$OUT_DIR/wav1.wav"
 WAV2="$OUT_DIR/wav2.wav"
@@ -48,7 +33,7 @@ ADAT_BIN="$OUT_DIR/adat.bin"
 ADAT_META="$OUT_DIR/adat.json"
 SUMMARY_JSON="$OUT_DIR/summary.json"
 
-log "Generating deterministic wav1"
+log_msg "$LOG_FILE" "Generating deterministic wav1"
 OUT_WAV="$WAV1" python3 - << 'PY' >> "$LOG_FILE" 2>&1
 import math
 import os
@@ -72,23 +57,23 @@ with wave.open(out, "wb") as w:
     w.writeframes(payload)
 PY
 
-log "Running wav1 -> SPDIF raw -> wav2"
-run_cmd cargo run --quiet --bin bitstreams -- gen spdif-raw \
+log_msg "$LOG_FILE" "Running wav1 -> SPDIF raw -> wav2"
+run_cmd "$LOG_FILE" cargo run --quiet --bin bitstreams -- gen spdif-raw \
   --input-wav "$WAV1" \
   --out-bin "$SPDIF_RAW_BIN" --out-meta "$SPDIF_RAW_META"
-run_cmd cargo run --quiet --bin bitstreams -- parse spdif-raw \
+run_cmd "$LOG_FILE" cargo run --quiet --bin bitstreams -- parse spdif-raw \
   --in-bin "$SPDIF_RAW_BIN" --in-meta "$SPDIF_RAW_META" \
   --out-wav "$WAV2"
 
-log "Running wav2 -> ADAT -> wav3"
-run_cmd cargo run --quiet --bin bitstreams -- gen adat \
+log_msg "$LOG_FILE" "Running wav2 -> ADAT -> wav3"
+run_cmd "$LOG_FILE" cargo run --quiet --bin bitstreams -- gen adat \
   --input-wav "$WAV2" --smux none \
   --out-bin "$ADAT_BIN" --out-meta "$ADAT_META"
-run_cmd cargo run --quiet --bin bitstreams -- parse adat \
+run_cmd "$LOG_FILE" cargo run --quiet --bin bitstreams -- parse adat \
   --in-bin "$ADAT_BIN" --in-meta "$ADAT_META" \
   --out-wav "$WAV3"
 
-log "Comparing WAV payloads"
+log_msg "$LOG_FILE" "Comparing WAV payloads"
 OUT_DIR="$OUT_DIR" python3 - << 'PY' >> "$LOG_FILE" 2>&1
 import json
 import os
@@ -156,6 +141,6 @@ if not extra_zero:
     raise SystemExit("wav3 channels 3-8 are not all zero")
 PY
 
-log "Chain test completed"
-log "Artifacts kept at: $OUT_DIR"
+log_msg "$LOG_FILE" "Chain test completed"
+log_msg "$LOG_FILE" "Artifacts kept at: $OUT_DIR"
 printf '%s\n' "$OUT_DIR"

@@ -52,7 +52,10 @@ pub fn validate_against_pattern(
         if actual[i] != expected[i] {
             errors.push(ValidationError {
                 code: "payload-mismatch".to_string(),
-                message: format!("byte mismatch: got {:02x}, expected {:02x}", actual[i], expected[i]),
+                message: format!(
+                    "byte mismatch: got {:02x}, expected {:02x}",
+                    actual[i], expected[i]
+                ),
                 at: Some(i as u64),
             });
             break;
@@ -83,17 +86,17 @@ pub fn validate_against_wav(
         })
         .collect::<Vec<_>>();
 
-    let max = actual_samples.len().min(wav.interleaved.len());
     let mut compared = 0u64;
-    for i in 0..max {
+    for (i, (actual, expected)) in actual_samples
+        .iter()
+        .zip(wav.interleaved.iter())
+        .enumerate()
+    {
         compared += 1;
-        if actual_samples[i] != wav.interleaved[i] {
+        if actual != expected {
             errors.push(ValidationError {
                 code: "payload-mismatch".to_string(),
-                message: format!(
-                    "sample mismatch: got {}, expected {}",
-                    actual_samples[i], wav.interleaved[i]
-                ),
+                message: format!("sample mismatch: got {}, expected {}", actual, expected),
                 at: Some(i as u64),
             });
             break;

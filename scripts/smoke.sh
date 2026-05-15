@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/common.sh"
+ROOT_DIR="$(repo_root_from_script "$SCRIPT_DIR")"
 cd "$ROOT_DIR"
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
@@ -15,12 +17,7 @@ USAGE
   exit 0
 fi
 
-if [[ -n "${1:-}" ]]; then
-  OUT_DIR="$1"
-  mkdir -p "$OUT_DIR"
-else
-  OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bitstreams-smoke-XXXXXX")"
-fi
+OUT_DIR="$(resolve_output_dir "${1:-}" "bitstreams-smoke")"
 
 LOG_DIR="$OUT_DIR/logs"
 ADAT_DIR="$OUT_DIR/adat"
@@ -29,20 +26,6 @@ mkdir -p "$LOG_DIR" "$ADAT_DIR" "$SPDIF_DIR"
 
 MASTER_LOG="$LOG_DIR/smoke.log"
 : > "$MASTER_LOG"
-
-log() {
-  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*" | tee -a "$MASTER_LOG"
-}
-
-run_cmd() {
-  local log_file="$1"
-  shift
-  {
-    echo
-    echo "+ $*"
-    "$@"
-  } >> "$log_file" 2>&1
-}
 
 run_adat() {
   local log_file="$LOG_DIR/adat.log"
@@ -116,10 +99,14 @@ run_spdif() {
     --report-json "$SPDIF_DIR/validate_spdif_bmc.json"
 }
 
-log "Running cargo tests"
-cargo test >> "$MASTER_LOG" 2>&1
+if [[ "${BITSTREAMS_SKIP_CARGO_TESTS:-0}" == "1" ]]; then
+  log_msg "$MASTER_LOG" "Skipping cargo tests (BITSTREAMS_SKIP_CARGO_TESTS=1)"
+else
+  log_msg "$MASTER_LOG" "Running cargo tests"
+  cargo test >> "$MASTER_LOG" 2>&1
+fi
 
-log "Running ADAT and SPDIF smoke flows in parallel"
+log_msg "$MASTER_LOG" "Running ADAT and SPDIF smoke flows in parallel"
 run_adat &
 ADAT_PID=$!
 run_spdif &
@@ -128,7 +115,7 @@ SPDIF_PID=$!
 wait "$ADAT_PID"
 wait "$SPDIF_PID"
 
-log "Running binary/WAV comparisons"
+log_msg "$MASTER_LOG" "Running binary/WAV comparisons"
 OUT_DIR="$OUT_DIR" python3 - << 'PY' >> "$MASTER_LOG" 2>&1
 import json
 import os
@@ -218,7 +205,7 @@ with open(root / "summary.json", "w", encoding="utf-8") as f:
 print("WAV/binary comparisons passed")
 PY
 
-log "Smoke run completed successfully"
-log "Artifacts kept at: $OUT_DIR"
+log_msg "$MASTER_LOG" "Smoke run completed successfully"
+log_msg "$MASTER_LOG" "Artifacts kept at: $OUT_DIR"
 
 printf '%s\n' "$OUT_DIR"

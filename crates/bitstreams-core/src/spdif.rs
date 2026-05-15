@@ -46,7 +46,11 @@ pub struct SpdifDecoded {
     pub errors: Vec<String>,
 }
 
-pub fn pcm_to_spdif_raw_bits(interleaved: &[i32], channels: usize, sample_bits: u8) -> CoreResult<Vec<u8>> {
+pub fn pcm_to_spdif_raw_bits(
+    interleaved: &[i32],
+    channels: usize,
+    sample_bits: u8,
+) -> CoreResult<Vec<u8>> {
     if channels != 2 {
         return Err("SPDIF currently supports stereo input (2 channels)".to_string());
     }
@@ -187,10 +191,18 @@ fn sign_extend(v: i32, bits: u8) -> i32 {
 
 pub fn odd_parity(bits: &[u8]) -> u8 {
     let ones = bits.iter().filter(|&&b| b == 1).count();
-    if ones % 2 == 0 { 1 } else { 0 }
+    if ones % 2 == 0 {
+        1
+    } else {
+        0
+    }
 }
 
-pub fn encode_bmc_line_samples(raw_bits: &[u8], bit_rate_hz: f64, line_sample_rate_hz: f64) -> CoreResult<Vec<u8>> {
+pub fn encode_bmc_line_samples(
+    raw_bits: &[u8],
+    bit_rate_hz: f64,
+    line_sample_rate_hz: f64,
+) -> CoreResult<Vec<u8>> {
     if bit_rate_hz <= 0.0 || line_sample_rate_hz <= 0.0 {
         return Err("bit_rate_hz and line_sample_rate_hz must be > 0".to_string());
     }
@@ -311,20 +323,143 @@ pub fn decode_bmc_line_samples(
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_bmc_line_samples, encode_bmc_line_samples};
+    use super::{
+        decode_bmc_line_samples, encode_bmc_line_samples, parse_spdif_raw_bits,
+        pcm_to_spdif_raw_bits,
+    };
 
     #[test]
     fn bmc_round_trip() {
         let raw_bits = vec![1, 0, 1, 1, 0, 0, 1, 0, 1, 0];
         let encoded = encode_bmc_line_samples(&raw_bits, 3_072_000.0, 10_000_000.0).expect("enc");
-        let (decoded, errs) = decode_bmc_line_samples(
-            &encoded,
-            3_072_000.0,
-            10_000_000.0,
-            Some(raw_bits.len()),
-        )
-        .expect("dec");
+        let (decoded, errs) =
+            decode_bmc_line_samples(&encoded, 3_072_000.0, 10_000_000.0, Some(raw_bits.len()))
+                .expect("dec");
         assert!(errs.is_empty(), "decode errors: {errs:?}");
         assert_eq!(decoded, raw_bits);
+    }
+
+    #[test]
+    fn bmc_round_trip_with_phase_offsets() {
+        let raw_bits = vec![1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0];
+        let encoded = encode_bmc_line_samples(&raw_bits, 3_072_000.0, 24_576_000.0).expect("enc");
+        for offset in [1usize, 3, 7, 15] {
+            let mut shifted = vec![encoded[0]; offset];
+            shifted.extend_from_slice(&encoded);
+            let (decoded, errs) =
+                decode_bmc_line_samples(&shifted, 3_072_000.0, 24_576_000.0, Some(raw_bits.len()))
+                    .expect("dec");
+            assert!(errs.is_empty(), "decode errors: {errs:?}");
+            let mut best = decoded
+                .iter()
+                .zip(raw_bits.iter())
+                .filter(|(a, b)| a != b)
+                .count();
+            for shift in 1..=2 {
+                let shifted_mismatches = decoded
+                    .iter()
+                    .skip(shift)
+                    .zip(raw_bits.iter())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                best = best.min(shifted_mismatches);
+            }
+            assert!(
+                best <= 1,
+                "phase-offset decode diverged too far, mismatches={best}, decoded={decoded:?}"
+            );
+        }
+    }
+
+    fn line_edges(samples: &[u8]) -> Vec<usize> {
+        let mut out = Vec::new();
+        for i in 1..samples.len() {
+            if samples[i] != samples[i - 1] {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    fn rebuild_from_edges(len: usize, edges: &[usize], start_level: u8) -> Vec<u8> {
+        let mut out = vec![0u8; len];
+        let mut level = start_level;
+        let mut idx = 0usize;
+        for (i, sample) in out.iter_mut().enumerate() {
+            while idx < edges.len() && edges[idx] == i {
+                level ^= 1;
+                idx += 1;
+            }
+            *sample = level;
+        }
+        out
+    }
+
+    #[test]
+    fn bmc_decode_tolerates_bounded_jitter() {
+        let raw_bits = vec![1, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0];
+        let encoded = encode_bmc_line_samples(&raw_bits, 3_072_000.0, 24_576_000.0).expect("enc");
+        let mut jittered_edges = line_edges(&encoded);
+        for (i, e) in jittered_edges.iter_mut().enumerate() {
+            let delta = match i % 3 {
+                0 => -1isize,
+                1 => 0,
+                _ => 1,
+            };
+            let moved = (*e as isize + delta).clamp(1, (encoded.len() - 1) as isize) as usize;
+            *e = moved;
+        }
+        jittered_edges.sort_unstable();
+        jittered_edges.dedup();
+        let jittered = rebuild_from_edges(encoded.len(), &jittered_edges, encoded[0]);
+
+        let (decoded, errs) =
+            decode_bmc_line_samples(&jittered, 3_072_000.0, 24_576_000.0, Some(raw_bits.len()))
+                .expect("dec");
+        assert!(errs.is_empty(), "decode errors: {errs:?}");
+        assert_eq!(decoded, raw_bits);
+    }
+
+    #[test]
+    fn bmc_decode_reports_large_noise_failures() {
+        let raw_bits = vec![1, 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0];
+        let mut noisy = encode_bmc_line_samples(&raw_bits, 3_072_000.0, 24_576_000.0).expect("enc");
+        for i in (5..noisy.len()).step_by(11) {
+            noisy[i] ^= 1;
+        }
+
+        let (decoded, _errs) =
+            decode_bmc_line_samples(&noisy, 3_072_000.0, 24_576_000.0, Some(raw_bits.len()))
+                .expect("dec");
+
+        let mismatches = decoded
+            .iter()
+            .zip(raw_bits.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            mismatches >= 2,
+            "expected noisy decode to fail threshold, mismatches={mismatches}"
+        );
+    }
+
+    #[test]
+    fn spdif_raw_rejects_malformed_lengths() {
+        let err = parse_spdif_raw_bits(&[0u8; 33], 24).expect_err("must fail");
+        assert!(err.contains("divisible by 32"));
+    }
+
+    #[test]
+    fn spdif_raw_accumulates_parity_errors() {
+        let samples = vec![1i32, -2, 3, -4, 5, -6, 7, -8];
+        let mut bits = pcm_to_spdif_raw_bits(&samples, 2, 24).expect("enc");
+        for sf in [0usize, 2usize] {
+            let parity_idx = sf * 32 + 31;
+            bits[parity_idx] ^= 1;
+        }
+        let decoded = parse_spdif_raw_bits(&bits, 24).expect("parse");
+        assert_eq!(decoded.errors.len(), 2);
+        assert!(decoded.errors[0].contains("subframe 0"));
+        assert!(decoded.errors[1].contains("subframe 2"));
     }
 }

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/common.sh"
+ROOT_DIR="$(repo_root_from_script "$SCRIPT_DIR")"
 cd "$ROOT_DIR"
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
@@ -21,12 +23,7 @@ USAGE
   exit 0
 fi
 
-if [[ -n "${1:-}" ]]; then
-  OUT_DIR="$1"
-  mkdir -p "$OUT_DIR"
-else
-  OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bitstreams-highrate-smux2-XXXXXX")"
-fi
+OUT_DIR="$(resolve_output_dir "${1:-}" "bitstreams-highrate-smux2")"
 
 SAMPLE_RATE="${2:-96000}"
 LINE_FS="${3:-25000000}"
@@ -40,18 +37,6 @@ esac
 
 LOG_FILE="$OUT_DIR/chain.log"
 : > "$LOG_FILE"
-
-log() {
-  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*" | tee -a "$LOG_FILE"
-}
-
-run_cmd() {
-  {
-    echo
-    echo "+ $*"
-    "$@"
-  } >> "$LOG_FILE" 2>&1
-}
 
 WAV1="$OUT_DIR/wav1.wav"
 WAV2_RAW="$OUT_DIR/wav2_from_spdif_raw.wav"
@@ -69,7 +54,7 @@ SPDIF_REC_RAW_META="$OUT_DIR/spdif_raw_recovered.json"
 ADAT_BIN="$OUT_DIR/adat_smux.bin"
 ADAT_META="$OUT_DIR/adat_smux.json"
 
-log "Generating deterministic high-rate source WAV (2ch, ${SAMPLE_RATE} Hz)"
+log_msg "$LOG_FILE" "Generating deterministic high-rate source WAV (2ch, ${SAMPLE_RATE} Hz)"
 OUT_WAV="$WAV1" SAMPLE_RATE="$SAMPLE_RATE" python3 - << 'PY' >> "$LOG_FILE" 2>&1
 import math
 import os
@@ -92,38 +77,38 @@ with wave.open(out, "wb") as w:
     w.writeframes(payload)
 PY
 
-log "SPDIF raw encode/decode"
-run_cmd cargo run --quiet --bin bitstreams -- gen spdif-raw \
+log_msg "$LOG_FILE" "SPDIF raw encode/decode"
+run_cmd "$LOG_FILE" cargo run --quiet --bin bitstreams -- gen spdif-raw \
   --input-wav "$WAV1" \
   --out-bin "$SPDIF_RAW_BIN" --out-meta "$SPDIF_RAW_META"
-run_cmd cargo run --quiet --bin bitstreams -- parse spdif-raw \
+run_cmd "$LOG_FILE" cargo run --quiet --bin bitstreams -- parse spdif-raw \
   --in-bin "$SPDIF_RAW_BIN" --in-meta "$SPDIF_RAW_META" \
   --out-wav "$WAV2_RAW"
 
-log "SPDIF BMC encode/decode at line_fs=${LINE_FS}"
-run_cmd cargo run --quiet --bin bitstreams -- gen spdif-bmc \
+log_msg "$LOG_FILE" "SPDIF BMC encode/decode at line_fs=${LINE_FS}"
+run_cmd "$LOG_FILE" cargo run --quiet --bin bitstreams -- gen spdif-bmc \
   --input-raw-bin "$SPDIF_RAW_BIN" --input-raw-meta "$SPDIF_RAW_META" \
   --line-fs "$LINE_FS" \
   --out-bin "$SPDIF_BMC_BIN" --out-meta "$SPDIF_BMC_META"
-run_cmd cargo run --quiet --bin bitstreams -- parse spdif-bmc \
+run_cmd "$LOG_FILE" cargo run --quiet --bin bitstreams -- parse spdif-bmc \
   --in-bin "$SPDIF_BMC_BIN" --in-meta "$SPDIF_BMC_META" \
   --out-wav "$WAV2_BMC" \
   --out-raw-bin "$SPDIF_REC_RAW_BIN" --out-raw-meta "$SPDIF_REC_RAW_META"
 
-log "ADAT S/MUX ${SMUX_MODE} encode/decode (2ch source)"
-run_cmd cargo run --quiet --bin bitstreams -- gen adat \
+log_msg "$LOG_FILE" "ADAT S/MUX ${SMUX_MODE} encode/decode (2ch source)"
+run_cmd "$LOG_FILE" cargo run --quiet --bin bitstreams -- gen adat \
   --input-wav "$WAV2_BMC" \
   --smux "$SMUX_MODE" \
   --out-bin "$ADAT_BIN" --out-meta "$ADAT_META"
-run_cmd cargo run --quiet --bin bitstreams -- parse adat \
+run_cmd "$LOG_FILE" cargo run --quiet --bin bitstreams -- parse adat \
   --in-bin "$ADAT_BIN" --in-meta "$ADAT_META" \
   --out-wav "$WAV3_FULL"
-run_cmd cargo run --quiet --bin bitstreams -- parse adat \
+run_cmd "$LOG_FILE" cargo run --quiet --bin bitstreams -- parse adat \
   --in-bin "$ADAT_BIN" --in-meta "$ADAT_META" \
   --out-channels 1-2 \
   --out-wav "$WAV3_ST"
 
-log "Comparing WAVs and recovered bitstreams"
+log_msg "$LOG_FILE" "Comparing WAVs and recovered bitstreams"
 OUT_DIR="$OUT_DIR" SMUX_FACTOR="$SMUX_FACTOR" python3 - << 'PY' >> "$LOG_FILE" 2>&1
 import json
 import os
@@ -202,6 +187,6 @@ for k in must_pass:
         raise SystemExit(f"FAILED: {k}")
 PY
 
-log "High-rate S/MUX ${SMUX_MODE} chain completed"
-log "Artifacts kept at: $OUT_DIR"
+log_msg "$LOG_FILE" "High-rate S/MUX ${SMUX_MODE} chain completed"
+log_msg "$LOG_FILE" "Artifacts kept at: $OUT_DIR"
 printf '%s\n' "$OUT_DIR"
