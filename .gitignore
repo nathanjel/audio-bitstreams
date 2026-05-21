@@ -1,6 +1,9 @@
 # Rust build outputs
 /target/
 
+# Python caches
+*.pyc
+
 # Local smoke/demo artifacts
 /out/
 *.bin
