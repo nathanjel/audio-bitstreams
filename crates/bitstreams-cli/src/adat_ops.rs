@@ -2,7 +2,10 @@ use crate::args::{GenAudioArgs, ParseAdatArgs};
 use crate::metadata_helpers::{
     ensure_protocol, load_pcm_input, parse_adat_options, write_wav_from_decoded,
 };
-use bitstreams_core::adat::{decode_adat_bits, encode_adat_bits, SmuxMode, ADAT_WIRE_SAMPLE_BITS};
+use bitstreams_core::adat::{
+    decode_adat_bits, encode_adat_bits, SmuxMode, ADAT_FRAME_SYMBOL_BITS, ADAT_USER_BITS_MODE,
+    ADAT_WIRE_ENCODING, ADAT_WIRE_SAMPLE_BITS,
+};
 use bitstreams_core::format::{
     checksum_xor32_bits, read_bits_packed, write_bits_packed, write_metadata, AdatOptions,
     Protocol, StreamMetadata,
@@ -26,9 +29,12 @@ pub fn run_gen_adat(args: GenAudioArgs) -> Result<(), String> {
 
     write_bits_packed(&args.out_bin, &bits)?;
     let options = AdatOptions {
-        adat_format: "strict-v2".to_string(),
+        adat_format: "strict-v3".to_string(),
         bit_len: bits.len(),
         smux_factor,
+        wire_encoding: ADAT_WIRE_ENCODING.to_string(),
+        frame_symbol_len: ADAT_FRAME_SYMBOL_BITS,
+        user_bits_mode: ADAT_USER_BITS_MODE.to_string(),
         source_sample_bits: pcm.sample_bits,
         source_frame_count: pcm.frames,
         source_channel_count: pcm.channels,

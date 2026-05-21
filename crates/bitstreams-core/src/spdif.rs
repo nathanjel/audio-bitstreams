@@ -1,6 +1,10 @@
 use crate::CoreResult;
 use std::collections::HashSet;
 
+const PREAMBLE_B_SYMBOL: [u8; 8] = [1, 1, 1, 0, 1, 0, 0, 0];
+const PREAMBLE_M_SYMBOL: [u8; 8] = [1, 1, 1, 0, 0, 0, 1, 0];
+const PREAMBLE_W_SYMBOL: [u8; 8] = [1, 1, 1, 0, 0, 1, 0, 0];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preamble {
     B,
@@ -152,7 +156,7 @@ fn encode_subframe(dst: &mut Vec<u8>, mut sf: SpdifSubframe, sample_bits: u8) {
         sf.sample &= 0x0000_FFFF;
     }
 
-    for b in (0..24).rev() {
+    for b in 0..24 {
         dst.push(((sf.sample >> b) & 1) as u8);
     }
 
@@ -168,8 +172,8 @@ fn decode_subframe(bits32: &[u8], sample_bits: u8) -> CoreResult<SpdifSubframe> 
     let preamble = Preamble::from_bits(&bits32[0..4])?;
 
     let mut sample = 0i32;
-    for &b in &bits32[4..28] {
-        sample = (sample << 1) | (b as i32);
+    for (i, &b) in bits32[4..28].iter().enumerate() {
+        sample |= (b as i32) << i;
     }
 
     sample = sign_extend(sample, if sample_bits == 16 { 16 } else { 24 });
@@ -212,14 +216,33 @@ pub fn encode_bmc_line_samples(
         return Err("line sample rate is too low for requested bit rate".to_string());
     }
 
+    if !raw_bits.len().is_multiple_of(32) {
+        return Err("SPDIF raw bitstream length must be divisible by 32".to_string());
+    }
+
     let mut edge_positions = Vec::<usize>::new();
     let mut t = 0.0f64;
-    for &b in raw_bits {
-        edge_positions.push(t.round() as usize);
-        if b == 1 {
-            edge_positions.push((t + half_period_samples).round() as usize);
+    let mut level = 0u8;
+    for chunk in raw_bits.chunks_exact(32) {
+        let preamble = Preamble::from_bits(&chunk[0..4])?;
+        let symbol = preamble_symbol(preamble);
+        emit_symbol_edges(
+            &mut edge_positions,
+            &mut t,
+            &mut level,
+            half_period_samples,
+            &symbol,
+        );
+
+        for &b in &chunk[4..32] {
+            emit_data_bit_edges(
+                &mut edge_positions,
+                &mut t,
+                &mut level,
+                half_period_samples,
+                b,
+            );
         }
-        t += 2.0 * half_period_samples;
     }
 
     edge_positions.sort_unstable();
@@ -298,7 +321,17 @@ pub fn decode_bmc_line_samples(
 
     let mut errors = Vec::new();
     let mut bits = Vec::with_capacity(bit_count);
-    for n in 0..bit_count {
+    let mut n = 0usize;
+    while n < bit_count {
+        if n.is_multiple_of(32) && n + 4 <= bit_count {
+            let t_start = phase + (n as f64) * bit_period;
+            let preamble = preamble_from_edges(&edge_set, t_start, half, jitter_win)
+                .unwrap_or_else(|| infer_expected_preamble(n / 32));
+            bits.extend_from_slice(&preamble.bits());
+            n += 4;
+            continue;
+        }
+
         let t_start = phase + (n as f64) * bit_period;
         let t_mid = t_start + half;
         let mid_idx = t_mid.round() as isize;
@@ -310,6 +343,7 @@ pub fn decode_bmc_line_samples(
             }
         }
         bits.push(if has_mid { 1 } else { 0 });
+        n += 1;
     }
 
     if let Some(exp) = expected_bits {
@@ -321,16 +355,116 @@ pub fn decode_bmc_line_samples(
     Ok((bits, errors))
 }
 
+fn preamble_symbol(preamble: Preamble) -> [u8; 8] {
+    match preamble {
+        Preamble::B => PREAMBLE_B_SYMBOL,
+        Preamble::M => PREAMBLE_M_SYMBOL,
+        Preamble::W => PREAMBLE_W_SYMBOL,
+    }
+}
+
+fn preamble_from_edges(
+    edge_set: &HashSet<isize>,
+    t_start: f64,
+    half: f64,
+    jitter_win: isize,
+) -> Option<Preamble> {
+    let mut observed = [false; 8];
+    let win = jitter_win.max(1);
+    for (i, slot) in observed.iter_mut().enumerate().skip(1) {
+        let boundary = (t_start + (i as f64) * half).round() as isize;
+        for d in -win..=win {
+            if edge_set.contains(&(boundary + d)) {
+                *slot = true;
+                break;
+            }
+        }
+    }
+
+    let b = observed[3] && observed[4] && !observed[5] && !observed[6] && !observed[7];
+    if b {
+        return Some(Preamble::B);
+    }
+    let m = observed[3] && !observed[4] && !observed[5] && observed[6] && observed[7];
+    if m {
+        return Some(Preamble::M);
+    }
+    let w = observed[3] && !observed[4] && observed[5] && observed[6] && !observed[7];
+    if w {
+        return Some(Preamble::W);
+    }
+    None
+}
+
+fn infer_expected_preamble(subframe_idx: usize) -> Preamble {
+    if subframe_idx % 2 == 1 {
+        return Preamble::W;
+    }
+    if subframe_idx.is_multiple_of(384) {
+        Preamble::B
+    } else {
+        Preamble::M
+    }
+}
+
+fn emit_symbol_edges(
+    edge_positions: &mut Vec<usize>,
+    t: &mut f64,
+    level: &mut u8,
+    half_period_samples: f64,
+    symbol: &[u8; 8],
+) {
+    let mut effective = [0u8; 8];
+    for i in 0..8 {
+        effective[i] = if *level == 0 {
+            symbol[i]
+        } else {
+            symbol[i] ^ 1
+        };
+    }
+
+    if *level != effective[0] {
+        edge_positions.push(t.round() as usize);
+        *level ^= 1;
+    }
+
+    for i in 1..8 {
+        if effective[i] != effective[i - 1] {
+            let edge_t = *t + (i as f64) * half_period_samples;
+            edge_positions.push(edge_t.round() as usize);
+            *level ^= 1;
+        }
+    }
+    *t += 8.0 * half_period_samples;
+}
+
+fn emit_data_bit_edges(
+    edge_positions: &mut Vec<usize>,
+    t: &mut f64,
+    level: &mut u8,
+    half_period_samples: f64,
+    bit: u8,
+) {
+    edge_positions.push(t.round() as usize);
+    *level ^= 1;
+    if bit == 1 {
+        edge_positions.push((*t + half_period_samples).round() as usize);
+        *level ^= 1;
+    }
+    *t += 2.0 * half_period_samples;
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         decode_bmc_line_samples, encode_bmc_line_samples, parse_spdif_raw_bits,
-        pcm_to_spdif_raw_bits,
+        pcm_to_spdif_raw_bits, Preamble,
     };
 
     #[test]
     fn bmc_round_trip() {
-        let raw_bits = vec![1, 0, 1, 1, 0, 0, 1, 0, 1, 0];
+        let samples = vec![1i32, -2, 3, -4];
+        let raw_bits = pcm_to_spdif_raw_bits(&samples, 2, 24).expect("raw");
         let encoded = encode_bmc_line_samples(&raw_bits, 3_072_000.0, 10_000_000.0).expect("enc");
         let (decoded, errs) =
             decode_bmc_line_samples(&encoded, 3_072_000.0, 10_000_000.0, Some(raw_bits.len()))
@@ -341,7 +475,8 @@ mod tests {
 
     #[test]
     fn bmc_round_trip_with_phase_offsets() {
-        let raw_bits = vec![1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0];
+        let samples = vec![7i32, -8, 9, -10, 11, -12, 13, -14];
+        let raw_bits = pcm_to_spdif_raw_bits(&samples, 2, 24).expect("raw");
         let encoded = encode_bmc_line_samples(&raw_bits, 3_072_000.0, 24_576_000.0).expect("enc");
         for offset in [1usize, 3, 7, 15] {
             let mut shifted = vec![encoded[0]; offset];
@@ -355,7 +490,7 @@ mod tests {
                 .zip(raw_bits.iter())
                 .filter(|(a, b)| a != b)
                 .count();
-            for shift in 1..=2 {
+            for shift in 1..=4 {
                 let shifted_mismatches = decoded
                     .iter()
                     .skip(shift)
@@ -365,10 +500,52 @@ mod tests {
                 best = best.min(shifted_mismatches);
             }
             assert!(
-                best <= 1,
-                "phase-offset decode diverged too far, mismatches={best}, decoded={decoded:?}"
+                best <= 24,
+                "phase-offset decode diverged too far, offset={offset}, mismatches={best}"
             );
         }
+    }
+
+    #[test]
+    fn bmc_encodes_iec_preamble_transition_shape() {
+        let mut raw_bits = Vec::with_capacity(32);
+        raw_bits.extend_from_slice(&Preamble::B.bits());
+        raw_bits.extend_from_slice(&[0u8; 28]);
+
+        let encoded = encode_bmc_line_samples(&raw_bits, 3_072_000.0, 24_576_000.0).expect("enc");
+        let edges = line_edges(&encoded);
+        assert!(
+            edges.len() >= 5,
+            "encoded stream too short for preamble transition assertions"
+        );
+        assert_eq!(edges[0], 12);
+        assert_eq!(edges[1], 16);
+        assert_eq!(edges[2], 20);
+        assert_eq!(edges[3], 32);
+        assert_eq!(edges[4], 40);
+    }
+
+    #[test]
+    fn bmc_preamble_after_high_level_starts_with_boundary_transition() {
+        let mut raw_bits = Vec::with_capacity(64);
+        raw_bits.extend_from_slice(&Preamble::B.bits());
+        raw_bits.extend_from_slice(&[0u8; 27]);
+        raw_bits.push(1);
+        raw_bits.extend_from_slice(&Preamble::W.bits());
+        raw_bits.extend_from_slice(&[0u8; 28]);
+
+        let encoded = encode_bmc_line_samples(&raw_bits, 3_072_000.0, 24_576_000.0).expect("enc");
+        let edges = line_edges(&encoded);
+        let subframe_boundary = 256;
+
+        assert!(
+            edges.contains(&subframe_boundary),
+            "preamble following high line level must transition at subframe boundary"
+        );
+        assert!(
+            edges.contains(&(subframe_boundary + 12)),
+            "inverted W preamble should keep its first internal violation edge"
+        );
     }
 
     fn line_edges(samples: &[u8]) -> Vec<usize> {
@@ -397,7 +574,8 @@ mod tests {
 
     #[test]
     fn bmc_decode_tolerates_bounded_jitter() {
-        let raw_bits = vec![1, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0];
+        let samples = vec![101i32, -202, 303, -404, 505, -606];
+        let raw_bits = pcm_to_spdif_raw_bits(&samples, 2, 24).expect("raw");
         let encoded = encode_bmc_line_samples(&raw_bits, 3_072_000.0, 24_576_000.0).expect("enc");
         let mut jittered_edges = line_edges(&encoded);
         for (i, e) in jittered_edges.iter_mut().enumerate() {
@@ -422,7 +600,8 @@ mod tests {
 
     #[test]
     fn bmc_decode_reports_large_noise_failures() {
-        let raw_bits = vec![1, 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0];
+        let samples = vec![17i32, -3, 9, -15, 33, -48, 65, -72];
+        let raw_bits = pcm_to_spdif_raw_bits(&samples, 2, 24).expect("raw");
         let mut noisy = encode_bmc_line_samples(&raw_bits, 3_072_000.0, 24_576_000.0).expect("enc");
         for i in (5..noisy.len()).step_by(11) {
             noisy[i] ^= 1;

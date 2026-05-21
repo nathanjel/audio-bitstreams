@@ -75,8 +75,8 @@ pub struct GenSpdifBmcArgs {
     pub input_raw_bin: PathBuf,
     #[arg(long)]
     pub input_raw_meta: PathBuf,
-    #[arg(long, default_value_t = 10_000_000.0)]
-    pub line_fs: f64,
+    #[arg(long)]
+    pub line_fs: Option<f64>,
     #[arg(long)]
     pub out_bin: PathBuf,
     #[arg(long)]

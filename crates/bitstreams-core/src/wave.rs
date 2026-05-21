@@ -1,3 +1,4 @@
+use crate::adat::{ADAT_FRAME_SYMBOL_BITS, ADAT_SYNC_SYMBOLS};
 use crate::format::{
     checksum_xor32_bits, AdatOptions, Protocol, SpdifBmcOptions, SpdifRawOptions, StreamMetadata,
 };
@@ -133,10 +134,11 @@ pub fn write_vcd(
         out.push_str(&format!("b{:b} {}\n", i as u32, ids.bit_index));
         out.push_str(&format!("1{}\n", ids.sample_strobe));
 
-        emit_protocol_markers(&mut out, protocol, &ids, i, t, pulse_ns);
+        emit_protocol_markers(&mut out, protocol, &ids, i);
 
         out.push_str(&format!("#{}\n", t + pulse_ns));
         out.push_str(&format!("0{}\n", ids.sample_strobe));
+        emit_protocol_marker_falls(&mut out, protocol, &ids, i);
 
         out.push_str(&format!("#{}\n", t + half_period_ns));
         out.push_str(&format!("1{}\n", ids.bit_clk));
@@ -152,25 +154,26 @@ fn emit_protocol_markers(
     protocol: WaveProtocol,
     ids: &SignalIds,
     bit_idx: usize,
-    t: u64,
-    pulse_ns: u64,
 ) {
     match protocol {
         WaveProtocol::Adat => {
-            let frame_bits = 202usize;
+            let frame_bits = ADAT_FRAME_SYMBOL_BITS;
             if let Some(id) = &ids.frame_start {
                 if bit_idx.is_multiple_of(frame_bits) {
                     out.push_str(&format!("1{}\n", id));
-                    out.push_str(&format!("#{}\n0{}\n", t + pulse_ns, id));
-                    out.push_str(&format!("#{}\n", t));
                 }
             }
             if let Some(id) = &ids.adat_slot {
                 let within = bit_idx % frame_bits;
-                let slot = if within < 10 {
+                let slot = if within < ADAT_SYNC_SYMBOLS.len() {
                     0usize
                 } else {
-                    (within - 10) / 24
+                    let coded = within - ADAT_SYNC_SYMBOLS.len();
+                    if coded >= 240 {
+                        7
+                    } else {
+                        coded / 30
+                    }
                 };
                 out.push_str(&format!("b{:b} {}\n", (slot.min(7)) as u8, id));
             }
@@ -179,8 +182,6 @@ fn emit_protocol_markers(
             if let Some(id) = &ids.subframe_start {
                 if bit_idx.is_multiple_of(32) {
                     out.push_str(&format!("1{}\n", id));
-                    out.push_str(&format!("#{}\n0{}\n", t + pulse_ns, id));
-                    out.push_str(&format!("#{}\n", t));
                 }
             }
             if let Some(id) = &ids.channel_lr {
@@ -196,40 +197,66 @@ fn emit_protocol_markers(
     }
 }
 
+fn emit_protocol_marker_falls(
+    out: &mut String,
+    protocol: WaveProtocol,
+    ids: &SignalIds,
+    bit_idx: usize,
+) {
+    match protocol {
+        WaveProtocol::Adat => {
+            let frame_bits = ADAT_FRAME_SYMBOL_BITS;
+            if let Some(id) = &ids.frame_start {
+                if bit_idx.is_multiple_of(frame_bits) {
+                    out.push_str(&format!("0{}\n", id));
+                }
+            }
+        }
+        WaveProtocol::SpdifRaw => {
+            if let Some(id) = &ids.subframe_start {
+                if bit_idx.is_multiple_of(32) {
+                    out.push_str(&format!("0{}\n", id));
+                }
+            }
+        }
+        WaveProtocol::SpdifBmc => {}
+    }
+}
+
 fn ids_for_protocol(protocol: WaveProtocol) -> SignalIds {
     match protocol {
         WaveProtocol::Adat => SignalIds {
-            bit_clk: "!".to_string(),
-            sample_strobe: "\"".to_string(),
-            data: "#".to_string(),
-            bit_index: "$".to_string(),
-            frame_start: Some("%".to_string()),
-            adat_slot: Some("&".to_string()),
+            bit_clk: "a".to_string(),
+            sample_strobe: "b".to_string(),
+            data: "c".to_string(),
+            bit_index: "d".to_string(),
+            frame_start: Some("e".to_string()),
+            adat_slot: Some("f".to_string()),
             subframe_start: None,
             channel_lr: None,
             line_index: None,
         },
         WaveProtocol::SpdifRaw => SignalIds {
-            bit_clk: "!".to_string(),
-            sample_strobe: "\"".to_string(),
-            data: "#".to_string(),
-            bit_index: "$".to_string(),
+            bit_clk: "a".to_string(),
+            sample_strobe: "b".to_string(),
+            data: "c".to_string(),
+            bit_index: "d".to_string(),
             frame_start: None,
             adat_slot: None,
-            subframe_start: Some("%".to_string()),
-            channel_lr: Some("&".to_string()),
+            subframe_start: Some("e".to_string()),
+            channel_lr: Some("f".to_string()),
             line_index: None,
         },
         WaveProtocol::SpdifBmc => SignalIds {
-            bit_clk: "!".to_string(),
-            sample_strobe: "\"".to_string(),
-            data: "#".to_string(),
-            bit_index: "$".to_string(),
+            bit_clk: "a".to_string(),
+            sample_strobe: "b".to_string(),
+            data: "c".to_string(),
+            bit_index: "d".to_string(),
             frame_start: None,
             adat_slot: None,
             subframe_start: None,
             channel_lr: None,
-            line_index: Some("%".to_string()),
+            line_index: None,
         },
     }
 }
@@ -255,7 +282,7 @@ pub fn derive_bit_period_ns(
                 serde_json::from_value(md.options.clone()).map_err(|e| e.to_string())?;
             let smux_factor = opts.smux_factor.max(1) as f64;
             let wire_frames_per_sec = md.sample_rate_hz as f64 / smux_factor;
-            1_000_000_000.0 / (wire_frames_per_sec * 202.0)
+            1_000_000_000.0 / (wire_frames_per_sec * ADAT_FRAME_SYMBOL_BITS as f64)
         }
     };
 
@@ -459,7 +486,9 @@ fn require_declared(
 #[cfg(test)]
 mod tests {
     use super::{read_vcd, write_vcd};
-    use crate::format::{AdatOptions, Protocol, StreamMetadata};
+    use crate::adat::ADAT_FRAME_SYMBOL_BITS;
+    use crate::format::{AdatOptions, Protocol, SpdifBmcOptions, StreamMetadata};
+    use std::fs;
 
     #[test]
     fn vcd_round_trip_bits_and_metadata() {
@@ -474,9 +503,12 @@ mod tests {
             bit_rate_hz: None,
             line_sample_rate_hz: None,
             options: serde_json::to_value(AdatOptions {
-                adat_format: "strict-v2".to_string(),
+                adat_format: "strict-v3".to_string(),
                 bit_len: bits.len(),
                 smux_factor: 1,
+                wire_encoding: "nrzi-level".to_string(),
+                frame_symbol_len: ADAT_FRAME_SYMBOL_BITS,
+                user_bits_mode: "fixed-tc0-midi0-smux-res0".to_string(),
                 source_sample_bits: 24,
                 source_frame_count: 1,
                 source_channel_count: 8,
@@ -491,5 +523,77 @@ mod tests {
         assert_eq!(decoded, bits);
         assert_eq!(imported_md.checksum_xor32, md.checksum_xor32);
         assert!(matches!(imported_md.protocol, Protocol::Adat));
+    }
+
+    #[test]
+    fn spdif_bmc_vcd_does_not_emit_line_index_signal() {
+        let bits = vec![1, 0, 1, 1, 0, 0, 1, 0];
+        let md = StreamMetadata {
+            protocol: Protocol::SpdifBmc,
+            sample_rate_hz: 48_000,
+            channels: 2,
+            sample_bits: 24,
+            frame_count: 1,
+            smux: None,
+            bit_rate_hz: None,
+            line_sample_rate_hz: Some(10_000_000.0),
+            options: serde_json::to_value(SpdifBmcOptions {
+                line_bit_len: bits.len(),
+                raw_bit_len: None,
+            })
+            .expect("opts"),
+            checksum_xor32: crate::format::checksum_xor32_bits(&bits),
+        };
+
+        let tmp = tempfile::NamedTempFile::new().expect("tmp");
+        write_vcd(tmp.path(), &bits, &md, 1).expect("write vcd");
+        let text = fs::read_to_string(tmp.path()).expect("read text");
+        assert!(
+            !text.contains("line_index"),
+            "spdif-bmc VCD should avoid extra 32-bit line_index vector to remain PulseView-compatible"
+        );
+    }
+
+    #[test]
+    fn adat_vcd_timestamps_are_monotonic() {
+        let bits = vec![0u8; ADAT_FRAME_SYMBOL_BITS * 3];
+        let md = StreamMetadata {
+            protocol: Protocol::Adat,
+            sample_rate_hz: 48_000,
+            channels: 8,
+            sample_bits: 24,
+            frame_count: 3,
+            smux: Some("1x".to_string()),
+            bit_rate_hz: None,
+            line_sample_rate_hz: None,
+            options: serde_json::to_value(AdatOptions {
+                adat_format: "strict-v3".to_string(),
+                bit_len: bits.len(),
+                smux_factor: 1,
+                wire_encoding: "nrzi-level".to_string(),
+                frame_symbol_len: ADAT_FRAME_SYMBOL_BITS,
+                user_bits_mode: "fixed-tc0-midi0-smux-res0".to_string(),
+                source_sample_bits: 24,
+                source_frame_count: 3,
+                source_channel_count: 8,
+            })
+            .expect("opts"),
+            checksum_xor32: crate::format::checksum_xor32_bits(&bits),
+        };
+
+        let tmp = tempfile::NamedTempFile::new().expect("tmp");
+        write_vcd(tmp.path(), &bits, &md, 1).expect("write vcd");
+        let text = fs::read_to_string(tmp.path()).expect("read text");
+
+        let mut prev = None::<u64>;
+        for line in text.lines() {
+            if let Some(ts_raw) = line.strip_prefix('#') {
+                let ts = ts_raw.parse::<u64>().expect("timestamp parse");
+                if let Some(last) = prev {
+                    assert!(ts >= last, "non-monotonic timestamp in VCD: {last} -> {ts}");
+                }
+                prev = Some(ts);
+            }
+        }
     }
 }

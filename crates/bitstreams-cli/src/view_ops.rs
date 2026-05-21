@@ -1,5 +1,6 @@
 use crate::args::ViewArgs;
 use crate::metadata_helpers::bit_len_from_metadata;
+use bitstreams_core::adat::{ADAT_FRAME_SYMBOL_BITS, ADAT_SYNC_SYMBOLS};
 use bitstreams_core::format::{read_bits_packed, read_metadata, Protocol, StreamMetadata};
 use bitstreams_core::wave::derive_bit_period_ns;
 use serde::Serialize;
@@ -210,7 +211,7 @@ fn normalize_trace(md: &StreamMetadata, bits: &[u8]) -> Result<TracePayload, Str
                 "frame_start",
                 bits.len(),
                 bit_period_ns,
-                202,
+                ADAT_FRAME_SYMBOL_BITS,
             ));
             lanes.push(build_slot_lane(bits.len(), bit_period_ns));
         }
@@ -333,14 +334,19 @@ fn build_pulse_lane(name: &str, bit_count: usize, bit_period_ns: u64, every_bits
 
 fn build_slot_lane(bit_count: usize, bit_period_ns: u64) -> Lane {
     let mut trans = Vec::new();
-    let frame_bits = 202usize;
+    let frame_bits = ADAT_FRAME_SYMBOL_BITS;
     let mut prev = -1i64;
     for i in 0..bit_count {
         let within = i % frame_bits;
-        let slot = if within < 10 {
+        let slot = if within < ADAT_SYNC_SYMBOLS.len() {
             0
         } else {
-            ((within - 10) / 24).min(7)
+            let coded = within - ADAT_SYNC_SYMBOLS.len();
+            if coded >= 240 {
+                7
+            } else {
+                (coded / 30).min(7)
+            }
         };
         let v = slot as i64;
         if i == 0 || v != prev {
@@ -396,6 +402,7 @@ fn build_line_index_lane(bit_count: usize, bit_period_ns: u64) -> Lane {
 #[cfg(test)]
 mod tests {
     use super::normalize_trace;
+    use bitstreams_core::adat::ADAT_FRAME_SYMBOL_BITS;
     use bitstreams_core::format::{
         AdatOptions, Protocol, SpdifBmcOptions, SpdifRawOptions, StreamMetadata,
     };
@@ -411,9 +418,12 @@ mod tests {
             bit_rate_hz: None,
             line_sample_rate_hz: None,
             options: serde_json::to_value(AdatOptions {
-                adat_format: "strict-v2".to_string(),
+                adat_format: "strict-v3".to_string(),
                 bit_len,
                 smux_factor: 1,
+                wire_encoding: "nrzi-level".to_string(),
+                frame_symbol_len: ADAT_FRAME_SYMBOL_BITS,
+                user_bits_mode: "fixed-tc0-midi0-smux-res0".to_string(),
                 source_sample_bits: 24,
                 source_frame_count: 1,
                 source_channel_count: 8,
@@ -471,7 +481,7 @@ mod tests {
 
     #[test]
     fn normalize_adat_has_required_lanes_and_monotonic_ts() {
-        let bits = vec![0u8; 404];
+        let bits = vec![0u8; ADAT_FRAME_SYMBOL_BITS * 2];
         let trace = normalize_trace(&md_adat(bits.len()), &bits).expect("trace");
         let names = trace
             .lanes

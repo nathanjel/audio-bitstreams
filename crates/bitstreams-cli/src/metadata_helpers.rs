@@ -1,5 +1,7 @@
 use crate::args::GenAudioArgs;
-use bitstreams_core::adat::SmuxMode;
+use bitstreams_core::adat::{
+    SmuxMode, ADAT_FRAME_SYMBOL_BITS, ADAT_USER_BITS_MODE, ADAT_WIRE_ENCODING,
+};
 use bitstreams_core::format::{
     AdatOptions, Protocol, SpdifBmcOptions, SpdifRawOptions, StreamMetadata,
 };
@@ -19,8 +21,8 @@ pub fn ensure_protocol(md: &StreamMetadata, expected: Protocol, label: &str) -> 
 
 pub fn parse_adat_options(md: &StreamMetadata) -> Result<AdatOptions, String> {
     let opts: AdatOptions = parse_options(&md.options, "ADAT")?;
-    if opts.adat_format != "strict-v2" {
-        return Err("ADAT metadata format must be strict-v2".to_string());
+    if opts.adat_format != "strict-v3" {
+        return Err("ADAT metadata format must be strict-v3".to_string());
     }
     let smux = SmuxMode::from_str(md.smux.as_deref().unwrap_or("none"))?;
     if opts.smux_factor != smux.factor() {
@@ -28,6 +30,21 @@ pub fn parse_adat_options(md: &StreamMetadata) -> Result<AdatOptions, String> {
             "ADAT metadata smux mismatch: options.smux_factor={} but smux={}",
             opts.smux_factor,
             smux.as_str()
+        ));
+    }
+    if opts.wire_encoding != ADAT_WIRE_ENCODING {
+        return Err(format!(
+            "ADAT metadata wire encoding must be {ADAT_WIRE_ENCODING}"
+        ));
+    }
+    if opts.frame_symbol_len != ADAT_FRAME_SYMBOL_BITS {
+        return Err(format!(
+            "ADAT metadata frame_symbol_len must be {ADAT_FRAME_SYMBOL_BITS}"
+        ));
+    }
+    if opts.user_bits_mode != ADAT_USER_BITS_MODE {
+        return Err(format!(
+            "ADAT metadata user_bits_mode must be {ADAT_USER_BITS_MODE}"
         ));
     }
     Ok(opts)

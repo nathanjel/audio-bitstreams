@@ -18,7 +18,7 @@
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, monospace;
+  font-family: "IBM Plex Sans", "Avenir Next", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   background: radial-gradient(1200px 600px at 20% -10%, #1f2a44 0%, var(--bg) 45%);
   color: var(--text);
 }
@@ -58,9 +58,13 @@ main {
   border-radius: 6px;
   margin-bottom: 6px;
   background: rgba(22,27,34,0.6);
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
+.lane-item input[type="checkbox"] { accent-color: var(--accent); }
 #wave-wrap { overflow: auto; }
-#wave { display: block; width: 100%; height: 100%; }
+#wave { display: block; }
 #status {
   color: var(--muted);
   font-size: 12px;
@@ -92,6 +96,9 @@ main {
   <section id="wave-wrap"><canvas id="wave"></canvas></section>
 </main>
 <script>
+const MAX_SEGMENTS_PER_LANE = 5000;
+const MIN_INDEX_LABEL_SPACING_PX = 56;
+
 const STATE = {
   trace: null,
   meta: null,
@@ -101,17 +108,34 @@ const STATE = {
   rulerHeight: 28,
   cursorNs: null,
   drag: null,
+  hiddenLanes: new Set(),
+  drawPending: false,
 };
 
 function fmt(v) { return Number.isFinite(v) ? Math.round(v).toString() : "-"; }
+function canvasCssWidth() {
+  return Math.max(800, document.getElementById("wave-wrap").clientWidth);
+}
+function visibleLanes() {
+  return STATE.trace.lanes.filter((_, idx) => !STATE.hiddenLanes.has(idx));
+}
+
+function lowerBoundTransitions(transitions, tNs) {
+  let lo = 0;
+  let hi = transitions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (transitions[mid].t < tNs) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
 
 function laneAtTime(lane, tNs) {
-  let v = 0;
-  for (const tr of lane.transitions) {
-    if (tr.t > tNs) break;
-    v = tr.v;
-  }
-  return v;
+  const trans = lane.transitions;
+  if (!trans.length) return 0;
+  const idx = lowerBoundTransitions(trans, tNs) - 1;
+  return idx >= 0 ? trans[idx].v : 0;
 }
 
 function adaptStep(spanNs) {
@@ -129,30 +153,94 @@ function adaptStep(spanNs) {
 function renderLanesList() {
   const lanes = document.getElementById("lanes");
   lanes.innerHTML = "";
-  for (const l of STATE.trace.lanes) {
+  STATE.trace.lanes.forEach((l, idx) => {
     const el = document.createElement("div");
     el.className = "lane-item";
-    el.textContent = `${l.name} (${l.type})`;
+
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.checked = !STATE.hiddenLanes.has(idx);
+    chk.addEventListener("change", () => {
+      if (chk.checked) STATE.hiddenLanes.delete(idx);
+      else STATE.hiddenLanes.add(idx);
+      scheduleDraw();
+    });
+
+    const txt = document.createElement("span");
+    txt.textContent = `${l.name} (${l.type})`;
+
+    el.appendChild(chk);
+    el.appendChild(txt);
     lanes.appendChild(el);
-  }
+  });
 }
 
 function resizeCanvas() {
   const canvas = document.getElementById("wave");
-  const wrap = document.getElementById("wave-wrap");
-  const width = Math.max(800, wrap.clientWidth);
-  const height = Math.max(320, STATE.rulerHeight + STATE.trace.lanes.length * STATE.laneHeight + 20);
-  canvas.width = width;
-  canvas.height = height;
+  const width = canvasCssWidth();
+  const height = Math.max(320, STATE.rulerHeight + visibleLanes().length * STATE.laneHeight + 20);
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  canvas.width = Math.floor(width * dpr);
+  canvas.height = Math.floor(height * dpr);
+
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, width, height };
+}
+
+function drawLane(ctx, lane, yTop, yHigh, yLow, viewStart, viewEnd, pxPerNs) {
+  const trans = lane.transitions;
+  const padNs = 2 / pxPerNs;
+  const windowStart = viewStart - padNs;
+  const windowEnd = viewEnd + padNs;
+
+  let start = lowerBoundTransitions(trans, windowStart);
+  let end = lowerBoundTransitions(trans, windowEnd);
+
+  if (start > 0) start -= 1;
+  if (end < trans.length) end += 1;
+
+  const visibleCount = Math.max(0, end - start);
+  const stride = Math.max(1, Math.ceil(visibleCount / MAX_SEGMENTS_PER_LANE));
+
+  let prevX = 0;
+  let prevY = lane.type === "index" ? (yTop + 18) : (laneAtTime(lane, viewStart) ? yHigh : yLow);
+  let lastLabelX = -1e9;
+
+  for (let i = start; i < end; i += stride) {
+    const tr = trans[i];
+    if (!tr) continue;
+    const x = (tr.t - viewStart) * pxPerNs;
+    const y = lane.type === "index" ? (yTop + 18) : (tr.v ? yHigh : yLow);
+
+    if (x >= -4 && x <= (viewEnd - viewStart) * pxPerNs + 4) {
+      ctx.strokeStyle = lane.type === "index" ? "#58a6ff" : (prevY === yHigh ? "#3fb950" : "#f85149");
+      ctx.beginPath();
+      ctx.moveTo(prevX, prevY);
+      ctx.lineTo(x, prevY);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+
+      if (lane.type === "index" && x - lastLabelX >= MIN_INDEX_LABEL_SPACING_PX) {
+        ctx.fillStyle = "#58a6ff";
+        ctx.fillText(String(tr.v), x + 2, y - 2);
+        lastLabelX = x;
+      }
+    }
+
+    prevX = x;
+    prevY = y;
+  }
 }
 
 function draw() {
   if (!STATE.trace) return;
-  const canvas = document.getElementById("wave");
-  resizeCanvas();
-  const ctx = canvas.getContext("2d");
-  const w = canvas.width;
-  const h = canvas.height;
+  const { ctx, width: w, height: h } = resizeCanvas();
+  const lanes = visibleLanes();
+
   ctx.fillStyle = "#0d1117";
   ctx.fillRect(0, 0, w, h);
 
@@ -162,17 +250,24 @@ function draw() {
 
   ctx.strokeStyle = "#30363d";
   ctx.fillStyle = "#8b949e";
-  ctx.font = "11px ui-monospace";
+  ctx.font = '12px "JetBrains Mono", "Fira Code", "SFMono-Regular", Menlo, Consolas, monospace';
   for (let t = Math.floor(viewStart / step) * step; t < viewEnd; t += step) {
     const x = (t - viewStart) * STATE.pxPerNs;
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
-    ctx.fillText(fmt(t), x + 2, 12);
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+    ctx.stroke();
+    ctx.fillText(fmt(t), x + 2, 13);
   }
-  ctx.strokeStyle = "#444c56";
-  ctx.beginPath(); ctx.moveTo(0, STATE.rulerHeight); ctx.lineTo(w, STATE.rulerHeight); ctx.stroke();
 
-  for (let i = 0; i < STATE.trace.lanes.length; i++) {
-    const lane = STATE.trace.lanes[i];
+  ctx.strokeStyle = "#444c56";
+  ctx.beginPath();
+  ctx.moveTo(0, STATE.rulerHeight);
+  ctx.lineTo(w, STATE.rulerHeight);
+  ctx.stroke();
+
+  for (let i = 0; i < lanes.length; i++) {
+    const lane = lanes[i];
     const yTop = STATE.rulerHeight + i * STATE.laneHeight + 4;
     const yHigh = yTop + 6;
     const yLow = yTop + STATE.laneHeight - 10;
@@ -180,61 +275,65 @@ function draw() {
     ctx.fillStyle = "#8b949e";
     ctx.fillText(lane.name, 6, yTop + 12);
 
-    let prevX = null;
-    let prevY = yLow;
-    for (const tr of lane.transitions) {
-      if (tr.t < viewStart - 2 / STATE.pxPerNs || tr.t > viewEnd + 2 / STATE.pxPerNs) continue;
-      const x = (tr.t - viewStart) * STATE.pxPerNs;
-      const y = lane.type === "index" ? (yTop + 18) : (tr.v ? yHigh : yLow);
-
-      if (prevX !== null) {
-        ctx.strokeStyle = lane.type === "index" ? "#58a6ff" : (prevY === yHigh ? "#3fb950" : "#f85149");
-        ctx.beginPath(); ctx.moveTo(prevX, prevY); ctx.lineTo(x, prevY); ctx.lineTo(x, y); ctx.stroke();
-      }
-      prevX = x; prevY = y;
-
-      if (lane.type === "index") {
-        ctx.fillStyle = "#58a6ff";
-        ctx.fillText(String(tr.v), x + 2, y - 2);
-      }
-    }
+    drawLane(ctx, lane, yTop, yHigh, yLow, viewStart, viewEnd, STATE.pxPerNs);
   }
 
   if (STATE.cursorNs !== null) {
     const cx = (STATE.cursorNs - viewStart) * STATE.pxPerNs;
     ctx.strokeStyle = "#58a6ff";
-    ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, h); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx, 0);
+    ctx.lineTo(cx, h);
+    ctx.stroke();
   }
 
   updateStatus();
+}
+
+function scheduleDraw() {
+  if (STATE.drawPending) return;
+  STATE.drawPending = true;
+  requestAnimationFrame(() => {
+    STATE.drawPending = false;
+    draw();
+  });
 }
 
 function updateStatus() {
   const st = document.getElementById("status");
   if (!STATE.trace) return;
   const bitPeriod = STATE.trace.mapping.bit_period_ns;
-  let text = `${STATE.trace.protocol} bits=${STATE.trace.bit_count} duration_ns=${STATE.trace.duration_ns} bit_period_ns=${bitPeriod}`;
+  const lanes = visibleLanes();
+  let text = `${STATE.trace.protocol} bits=${STATE.trace.bit_count} duration_ns=${STATE.trace.duration_ns} bit_period_ns=${bitPeriod} lanes_visible=${lanes.length}/${STATE.trace.lanes.length}`;
   if (STATE.cursorNs !== null) {
     const idx = Math.max(0, Math.min(STATE.trace.bit_count - 1, Math.floor(STATE.cursorNs / bitPeriod)));
-    const laneVals = STATE.trace.lanes.slice(0, 3).map(l => `${l.name}=${laneAtTime(l, STATE.cursorNs)}`).join(" ");
+    const laneVals = lanes.slice(0, 3).map((l) => `${l.name}=${laneAtTime(l, STATE.cursorNs)}`).join(" ");
     text += ` | cursor_ns=${fmt(STATE.cursorNs)} bit_idx=${idx} ${laneVals}`;
   }
+  text += " | keys: +/- zoom, arrows pan, home/end jump";
   st.textContent = text;
 }
 
 function zoom(f) {
-  const canvas = document.getElementById("wave");
-  const centerNs = STATE.offsetNs + (canvas.width / STATE.pxPerNs) / 2;
+  const width = canvasCssWidth();
+  const centerNs = STATE.offsetNs + (width / STATE.pxPerNs) / 2;
   STATE.pxPerNs = Math.max(1e-6, Math.min(0.5, STATE.pxPerNs * f));
-  STATE.offsetNs = Math.max(0, centerNs - (canvas.width / STATE.pxPerNs) / 2);
-  draw();
+  STATE.offsetNs = Math.max(0, centerNs - (width / STATE.pxPerNs) / 2);
+  scheduleDraw();
+}
+
+function pan(fraction) {
+  const width = canvasCssWidth();
+  const span = width / STATE.pxPerNs;
+  STATE.offsetNs = Math.max(0, STATE.offsetNs + span * fraction);
+  scheduleDraw();
 }
 
 function jumpTime(ns) {
-  const canvas = document.getElementById("wave");
-  STATE.offsetNs = Math.max(0, ns - (canvas.width / STATE.pxPerNs) / 2);
+  const width = canvasCssWidth();
+  STATE.offsetNs = Math.max(0, ns - (width / STATE.pxPerNs) / 2);
   STATE.cursorNs = ns;
-  draw();
+  scheduleDraw();
 }
 
 function jumpIndex(idx) {
@@ -262,26 +361,41 @@ async function boot() {
     if (!STATE.drag) return;
     const dx = e.clientX - STATE.drag.x;
     STATE.offsetNs = Math.max(0, STATE.drag.offset - dx / STATE.pxPerNs);
-    draw();
+    scheduleDraw();
   });
   canvas.addEventListener("click", (e) => {
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     STATE.cursorNs = STATE.offsetNs + x / STATE.pxPerNs;
-    draw();
+    scheduleDraw();
   });
 
   document.getElementById("zoom-in").onclick = () => zoom(1.25);
   document.getElementById("zoom-out").onclick = () => zoom(0.8);
   document.getElementById("fit").onclick = () => {
-    STATE.pxPerNs = canvas.width / Math.max(STATE.trace.duration_ns, 1);
+    STATE.pxPerNs = canvasCssWidth() / Math.max(STATE.trace.duration_ns, 1);
     STATE.offsetNs = 0;
-    draw();
+    scheduleDraw();
   };
   document.getElementById("jump-start").onclick = () => jumpTime(0);
   document.getElementById("jump-end").onclick = () => jumpTime(STATE.trace.duration_ns);
   document.getElementById("go-time").onclick = () => jumpTime(Number(document.getElementById("jump-time").value || 0));
   document.getElementById("go-index").onclick = () => jumpIndex(Number(document.getElementById("jump-index").value || 0));
+
+  window.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "");
+    if (tag === "input" || tag === "textarea" || tag === "select" || (e.target && e.target.isContentEditable)) {
+      return;
+    }
+    if (e.key === "+" || e.key === "=") { e.preventDefault(); zoom(1.25); return; }
+    if (e.key === "-" || e.key === "_") { e.preventDefault(); zoom(0.8); return; }
+    if (e.key === "ArrowLeft") { e.preventDefault(); pan(-0.1); return; }
+    if (e.key === "ArrowRight") { e.preventDefault(); pan(0.1); return; }
+    if (e.key === "Home") { e.preventDefault(); jumpTime(0); return; }
+    if (e.key === "End") { e.preventDefault(); jumpTime(STATE.trace.duration_ns); }
+  });
+
+  window.addEventListener("resize", () => scheduleDraw());
 
   document.getElementById("fit").click();
 }

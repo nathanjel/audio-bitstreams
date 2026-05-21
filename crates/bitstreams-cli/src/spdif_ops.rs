@@ -11,6 +11,91 @@ use bitstreams_core::spdif::{
     decode_bmc_line_samples, encode_bmc_line_samples, parse_spdif_raw_bits, pcm_to_spdif_raw_bits,
 };
 
+const SPDIF_16_UPPER_ZERO_RATIO_THRESHOLD: f64 = 0.98;
+const SPDIF_16_BIT15_ONE_RATIO_THRESHOLD: f64 = 0.05;
+
+#[derive(Debug, Clone, Copy)]
+struct SpdifDepthMetrics {
+    upper_zero_ratio: f64,
+    bit15_one_ratio: f64,
+}
+
+fn analyze_spdif_raw_depth(raw_bits: &[u8]) -> (u8, SpdifDepthMetrics) {
+    let mut subframes = 0usize;
+    let mut upper_zero = 0usize;
+    let mut bit15_one = 0usize;
+
+    for chunk in raw_bits.chunks_exact(32) {
+        let mut sample_word = 0u32;
+        for (i, &b) in chunk[4..28].iter().enumerate() {
+            sample_word |= (b as u32) << i;
+        }
+        if ((sample_word >> 16) & 0xFF) == 0 {
+            upper_zero += 1;
+        }
+        if ((sample_word >> 15) & 1) == 1 {
+            bit15_one += 1;
+        }
+        subframes += 1;
+    }
+
+    let metrics = if subframes == 0 {
+        SpdifDepthMetrics {
+            upper_zero_ratio: 0.0,
+            bit15_one_ratio: 0.0,
+        }
+    } else {
+        SpdifDepthMetrics {
+            upper_zero_ratio: upper_zero as f64 / subframes as f64,
+            bit15_one_ratio: bit15_one as f64 / subframes as f64,
+        }
+    };
+
+    let preferred = if metrics.upper_zero_ratio >= SPDIF_16_UPPER_ZERO_RATIO_THRESHOLD
+        && metrics.bit15_one_ratio >= SPDIF_16_BIT15_ONE_RATIO_THRESHOLD
+    {
+        16
+    } else {
+        24
+    };
+    (preferred, metrics)
+}
+
+fn parse_spdif_raw_with_detected_depth(
+    raw_bits: &[u8],
+) -> Result<
+    (
+        bitstreams_core::spdif::SpdifDecoded,
+        SpdifDepthMetrics,
+        bool,
+    ),
+    String,
+> {
+    let (preferred_bits, metrics) = analyze_spdif_raw_depth(raw_bits);
+    let dec24 = parse_spdif_raw_bits(raw_bits, 24);
+    let dec16 = parse_spdif_raw_bits(raw_bits, 16);
+
+    let chosen = if preferred_bits == 16 {
+        match (dec16, dec24) {
+            (Ok(d16), _) => Ok((d16, true)),
+            (Err(_), Ok(d24)) => Ok((d24, false)),
+            (Err(e16), Err(e24)) => Err(format!(
+                "SPDIF raw parse failed for both depths: 16-bit: {e16}; 24-bit: {e24}"
+            )),
+        }
+    } else {
+        match (dec24, dec16) {
+            (Ok(d24), _) => Ok((d24, false)),
+            (Err(_), Ok(d16)) => Ok((d16, true)),
+            (Err(e24), Err(e16)) => Err(format!(
+                "SPDIF raw parse failed for both depths: 24-bit: {e24}; 16-bit: {e16}"
+            )),
+        }
+    }?;
+
+    Ok((chosen.0, metrics, chosen.1))
+}
+
 pub fn run_gen_spdif_raw(args: GenAudioArgs) -> Result<(), String> {
     let mut pcm = load_pcm_input(&args)?;
     if pcm.channels != 2 {
@@ -53,7 +138,8 @@ pub fn run_gen_spdif_bmc(args: GenSpdifBmcArgs) -> Result<(), String> {
     let bit_rate = raw_md
         .bit_rate_hz
         .ok_or_else(|| "spdif-raw metadata missing bit_rate_hz".to_string())?;
-    let line_bits = encode_bmc_line_samples(&raw_bits, bit_rate, args.line_fs)?;
+    let line_fs = args.line_fs.unwrap_or(bit_rate * 8.0);
+    let line_bits = encode_bmc_line_samples(&raw_bits, bit_rate, line_fs)?;
 
     write_bits_packed(&args.out_bin, &line_bits)?;
     let md = StreamMetadata {
@@ -64,7 +150,7 @@ pub fn run_gen_spdif_bmc(args: GenSpdifBmcArgs) -> Result<(), String> {
         frame_count: raw_md.frame_count,
         smux: None,
         bit_rate_hz: Some(bit_rate),
-        line_sample_rate_hz: Some(args.line_fs),
+        line_sample_rate_hz: Some(line_fs),
         options: serde_json::to_value(SpdifBmcOptions {
             line_bit_len: line_bits.len(),
             raw_bit_len: Some(raw_opts.bit_len),
@@ -116,8 +202,13 @@ pub fn run_parse_spdif_bmc(args: ParseBmcArgs) -> Result<(), String> {
         return Err(errs.join("; "));
     }
 
-    let decoded =
-        parse_spdif_raw_bits(&raw_bits, 24).or_else(|_| parse_spdif_raw_bits(&raw_bits, 16))?;
+    let (decoded, metrics, used_16bit) = parse_spdif_raw_with_detected_depth(&raw_bits)?;
+    eprintln!(
+        "spdif-bmc depth auto-detect: selected={} upper_zero_ratio={:.3} bit15_one_ratio={:.3}",
+        if used_16bit { "16-bit" } else { "24-bit" },
+        metrics.upper_zero_ratio,
+        metrics.bit15_one_ratio
+    );
     if !decoded.errors.is_empty() {
         return Err(decoded.errors.join("; "));
     }
@@ -194,8 +285,7 @@ pub fn decode_spdif_bmc_for_validate(
 
     let line = read_bits_packed(in_bin, opts.line_bit_len)?;
     let (raw_bits, mut errs) = decode_bmc_line_samples(&line, bit_rate, line_fs, opts.raw_bit_len)?;
-    let mut decoded =
-        parse_spdif_raw_bits(&raw_bits, 24).or_else(|_| parse_spdif_raw_bits(&raw_bits, 16))?;
+    let (mut decoded, _, _) = parse_spdif_raw_with_detected_depth(&raw_bits)?;
     errs.append(&mut decoded.errors);
 
     let strict_errors = crate::metadata_helpers::prune_errors(errs, continue_on_error);

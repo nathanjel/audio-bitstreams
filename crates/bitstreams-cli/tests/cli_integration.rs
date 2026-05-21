@@ -116,7 +116,7 @@ fn adat_gen_parse_validate_and_strict_metadata_checks() {
             "--out-wav",
             adat_wav.to_str().unwrap(),
         ],
-        "strict-v2",
+        "strict-v3",
     );
 }
 
@@ -216,4 +216,82 @@ fn spdif_raw_and_bmc_round_trip_validation() {
         "--report-json",
         bmc_report.to_str().unwrap(),
     ]);
+
+    // SPDIF 16-bit path: ensure BMC decode auto-detects and validates correctly.
+    let raw16_bin = p(tmp.path(), "spdif_raw_16.bin");
+    let raw16_meta = p(tmp.path(), "spdif_raw_16.json");
+    let bmc16_bin = p(tmp.path(), "spdif_bmc_16.bin");
+    let bmc16_meta = p(tmp.path(), "spdif_bmc_16.json");
+    let bmc16_wav = p(tmp.path(), "spdif_bmc_16.wav");
+    let bmc16_report = p(tmp.path(), "spdif_bmc_16_validate.json");
+    let raw16_recovered_bin = p(tmp.path(), "spdif_raw_16_recovered.bin");
+    let raw16_recovered_meta = p(tmp.path(), "spdif_raw_16_recovered.json");
+
+    run_ok(&[
+        "gen",
+        "spdif-raw",
+        "--pattern",
+        "seq:00,80,ff,7f,00,00,34,12",
+        "--frames",
+        "128",
+        "--channels",
+        "2",
+        "--sample-rate",
+        "48000",
+        "--sample-bits",
+        "16",
+        "--out-bin",
+        raw16_bin.to_str().unwrap(),
+        "--out-meta",
+        raw16_meta.to_str().unwrap(),
+    ]);
+
+    run_ok(&[
+        "gen",
+        "spdif-bmc",
+        "--input-raw-bin",
+        raw16_bin.to_str().unwrap(),
+        "--input-raw-meta",
+        raw16_meta.to_str().unwrap(),
+        "--line-fs",
+        "10000000",
+        "--out-bin",
+        bmc16_bin.to_str().unwrap(),
+        "--out-meta",
+        bmc16_meta.to_str().unwrap(),
+    ]);
+
+    run_ok(&[
+        "parse",
+        "spdif-bmc",
+        "--in-bin",
+        bmc16_bin.to_str().unwrap(),
+        "--in-meta",
+        bmc16_meta.to_str().unwrap(),
+        "--out-wav",
+        bmc16_wav.to_str().unwrap(),
+        "--out-raw-bin",
+        raw16_recovered_bin.to_str().unwrap(),
+        "--out-raw-meta",
+        raw16_recovered_meta.to_str().unwrap(),
+    ]);
+
+    run_ok(&[
+        "validate",
+        "--protocol",
+        "spdif-bmc",
+        "--in-bin",
+        bmc16_bin.to_str().unwrap(),
+        "--in-meta",
+        bmc16_meta.to_str().unwrap(),
+        "--against-pattern",
+        "seq:00,80,ff,7f,00,00,34,12",
+        "--report-json",
+        bmc16_report.to_str().unwrap(),
+    ]);
+
+    let recovered_meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(&raw16_recovered_meta).expect("read recovered raw meta"))
+            .expect("parse recovered raw meta");
+    assert_eq!(recovered_meta["sample_bits"], 16);
 }

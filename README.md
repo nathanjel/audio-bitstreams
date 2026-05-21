@@ -4,10 +4,10 @@ Local CLI toolkit for generating, parsing, and validating ADAT and SPDIF bitstre
 
 ## Scope (v1)
 
-- ADAT base mode + S/MUX 2x framing model.
-- ADAT on-wire channel slots are fixed 24-bit.
+- ADAT strict-v3 wire model (NRZI line-level storage, 256-symbol frames).
+- ADAT on-wire channel slots are fixed 24-bit (8 slots/frame) with fixed 4 user bits.
 - SPDIF raw subframes (PCM-focused IEC60958 fields: preamble/sample/VUCP/parity).
-- SPDIF BMC line-sampled representation at configurable line sampling rate (default `10 MHz`).
+- SPDIF BMC line-sampled representation at configurable line sampling rate (default `8x` raw bit-rate).
 - Input from WAV (`16/24-bit PCM`) or pattern DSL.
 - Validation against pattern DSL or WAV references.
 
@@ -57,7 +57,7 @@ bitstreams gen spdif-raw \
 bitstreams gen spdif-bmc \
   --input-raw-bin out/spdif_raw.bin \
   --input-raw-meta out/spdif_raw.json \
-  --line-fs 10000000 \
+  --line-fs 24576000 \
   --out-bin out/spdif_bmc.bin --out-meta out/spdif_bmc.json
 ```
 
@@ -176,4 +176,15 @@ This script verifies:
 - `2x`: up to 4 channels
 - `4x`: up to 2 channels
 
-ADAT metadata is strict format `adat_format=strict-v2`; older ADAT metadata is intentionally rejected.
+ADAT metadata is strict format `adat_format=strict-v3` (NRZI wire-level, 256-symbol frames); older ADAT metadata is intentionally rejected.
+
+## ADAT Wire Format (strict-v3)
+
+- Stored ADAT `.bin` bits represent the physical lightpipe line state per bit cell (NRZI level domain), not legacy logical payload bits.
+- One ADAT frame is exactly `256` symbols:
+  - sync `00000000001` (11 symbols),
+  - coded payload `245` symbols (`196` payload bits encoded as `4b + forced-1` groups).
+- Payload layout before `4b+1` coding:
+  - `8 x 24` audio bits (192),
+  - `4` user bits: `[timecode=0, midi=0, smux_indicator, reserved=0]`.
+- `parse adat` accepts strict-v3 NRZI wire bits only, and `gen adat` always emits strict-v3.
