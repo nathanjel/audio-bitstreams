@@ -5,6 +5,9 @@ This directory verifies staged SPDIF receive RTL in open-source tooling:
 - `stage1`: 100 MHz edge CDR (`spdif_edge_cdr_100m`)
 - `stage2`: edge CDR + half-cell BMC decode
 - `stage3`: edge CDR + BMC decode + SPDIF parse
+- `adat_tx`: ADAT wire-slot transmitter, frame encoder, and NRZI serializer
+- `adat_smux_adapter`: stereo-pair FIFO source adapter to ADAT wire slots
+- `adat_smux_tx`: S/MUX source adapter integrated with ADAT TX
 
 The CDR auto-detects these input sample rates: 44.1, 48, 88.2, 96, 176.4,
 and 192 kHz. `sample_rate_code` reports `0=unknown`, then `1..6` in that
@@ -25,6 +28,9 @@ From repo root:
 make -C sim/cocotb STAGE=stage1 SIM=verilator
 make -C sim/cocotb STAGE=stage2 SIM=verilator
 make -C sim/cocotb STAGE=stage3 SIM=verilator
+make -C sim/cocotb STAGE=adat_tx SIM=verilator
+make -C sim/cocotb STAGE=adat_smux_adapter SIM=verilator
+make -C sim/cocotb STAGE=adat_smux_tx SIM=verilator
 ```
 
 To test a specific input SPDIF sample rate, set `SAMPLE_RATE_HZ` for the Python

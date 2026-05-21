@@ -20,6 +20,14 @@ VERILOG_SOURCES = \
 	$(REPO_ROOT)/hdl/spdif_rx/stage3_spdif_parser.sv \
 	$(REPO_ROOT)/hdl/spdif_rx/spdif_rx_pipeline.sv
 
+ADAT_TX_SOURCES = \
+	$(REPO_ROOT)/hdl/adat_tx/adat_frame_encoder.sv \
+	$(REPO_ROOT)/hdl/adat_tx/adat_nrzi_serializer.sv \
+	$(REPO_ROOT)/hdl/adat_tx/adat_tx.sv
+
+ADAT_SMUX_SOURCES = \
+	$(REPO_ROOT)/hdl/adat_tx/adat_smux_source_adapter.sv
+
 ifeq ($(STAGE),stage1)
 	TOPLEVEL = spdif_stage1_tb
 	COCOTB_TEST_MODULES = test_stage1_clock_recovery
@@ -36,6 +44,24 @@ ifeq ($(STAGE),stage3)
 	TOPLEVEL = spdif_stage3_tb
 	COCOTB_TEST_MODULES = test_stage3_spdif_parser
 	VERILOG_SOURCES += $(PWD)/tb/spdif_stage3_tb.sv
+endif
+
+ifeq ($(STAGE),adat_tx)
+	TOPLEVEL = adat_tx
+	COCOTB_TEST_MODULES = test_adat_tx
+	VERILOG_SOURCES = $(ADAT_TX_SOURCES)
+endif
+
+ifeq ($(STAGE),adat_smux_adapter)
+	TOPLEVEL = adat_smux_source_adapter
+	COCOTB_TEST_MODULES = test_adat_smux_adapter
+	VERILOG_SOURCES = $(ADAT_SMUX_SOURCES)
+endif
+
+ifeq ($(STAGE),adat_smux_tx)
+	TOPLEVEL = adat_smux_tx_tb
+	COCOTB_TEST_MODULES = test_adat_smux_tx
+	VERILOG_SOURCES = $(ADAT_SMUX_SOURCES) $(ADAT_TX_SOURCES) $(PWD)/tb/adat_smux_tx_tb.sv
 endif
 
 export PYTHONPATH := $(PWD):$(PYTHONPATH)
