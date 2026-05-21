@@ -3,9 +3,16 @@
 
 # Python caches
 *.pyc
+__pycache__/
 
 # Local smoke/demo artifacts
 /out/
+sim_build*/
+sim/cocotb/sim_build*/
+sim/cocotb/results.xml
+sim/cocotb/results_wave_*.xml
+sim/cocotb/dump.vcd
+sim/cocotb/dump.fst
 *.bin
 *.wav
 
